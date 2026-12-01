@@ -1,0 +1,5 @@
+{
+  "success": false,
+  "code": "WateringTimeLimitError",
+  "msg": "今天的浇水次数已经用完啦，明天再来吧"
+}

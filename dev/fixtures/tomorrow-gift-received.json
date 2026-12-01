@@ -1,0 +1,20 @@
+{
+  "success": true,
+  "code": "OK",
+  "data": {
+    "gameInfo": {
+      "accountInfo": {
+        "happyPoint": 202240,
+        "wateringCost": 600,
+        "wateringLeftTimes": 0
+      }
+    },
+    "activityData": {
+      "tomorrowGift": {
+        "status": "ADVANCE_NOTICE",
+        "pointAmount": 15600,
+        "todayReceived": true
+      }
+    }
+  }
+}

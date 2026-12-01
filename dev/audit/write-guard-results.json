@@ -1,0 +1,21 @@
+{
+  "version": "0.1.77",
+  "version_code": 78,
+  "offline_suites": 17,
+  "write_guard_checks": 31,
+  "live_network": 0,
+  "apk_bytes": 70256,
+  "apk_sha256": "9fb286c83585e6da31f3e41837ffc29baa362f862276d9ee9546b5a073697ad6",
+  "farm_sha256": "ca23236470f4158bbb7da1f9ff501045d364aeb308d5df0c36b9a6bcf5df0984",
+  "entry_sha256": "63b3ca3b3ea32c792c84706a3410387428bd05ba8b2556292ff698c8567f27bf",
+  "certificate_matches_previous": true,
+  "certificate_sha256": "ed030c5617529c5a4e0dfdc051bba403ae807d4df92723d5211d3e1764b8bef2",
+  "dex_identical_previous": true,
+  "apk_asset_matches_source": true,
+  "source_zip_files": 38,
+  "installed_verified": true,
+  "running_webview_verified": false,
+  "installed_version_name": "0.1.77",
+  "installed_version_code": 78,
+  "installed_apk_matches_release": true
+}

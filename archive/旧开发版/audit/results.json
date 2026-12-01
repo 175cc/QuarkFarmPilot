@@ -1,0 +1,64 @@
+[
+  {
+    "id": "SIGN_FALSE_SUCCESS",
+    "fixed": true,
+    "all_requests_rejected": 3,
+    "function_return": false,
+    "status": "failed"
+  },
+  {
+    "id": "TOMORROW_BLOCKED_BY_OTHER_GIFT",
+    "fixed": true,
+    "sent_types": [
+      "TOMORROW_GIFT"
+    ],
+    "error": null,
+    "tomorrow_available_but_never_requested": false
+  },
+  {
+    "id": "TOMORROW_PROBE_REWARD_LOST",
+    "fixed": true,
+    "sent_types": [
+      "TOMORROW_GIFT"
+    ],
+    "server_rewards": 1400,
+    "locally_recorded": 1400
+  },
+  {
+    "id": "GIFT_USES_STALE_ACCOUNT",
+    "fixed": true,
+    "native_account": "B",
+    "submitted_account": "B"
+  },
+  {
+    "id": "AUTO_STOP_OVERWRITTEN",
+    "fixed": true,
+    "posts_after_stop": 0
+  },
+  {
+    "id": "ALL_STOP_OVERWRITTEN",
+    "fixed": true,
+    "posts_after_stop": 0
+  },
+  {
+    "id": "AUTO_IDLE_CHECK_COUNTS_MANUAL_WATER",
+    "fixed": true,
+    "all_tasks_complete": true,
+    "sign_complete": true,
+    "tomorrow_claimed": true,
+    "early_exit": true
+  },
+  {
+    "id": "PILOT_LOG_REUSE_AND_MISSING_DETAIL",
+    "previous_run_in_current_log": true,
+    "subtask_detail_in_copy": false
+  },
+  {
+    "id": "WATER_REMAINING_NOT_UPDATED",
+    "fixed": true,
+    "remaining_before": 5,
+    "successful_waterings": 2,
+    "shown_after": 3,
+    "expected_after": 3
+  }
+]

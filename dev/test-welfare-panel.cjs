@@ -1,0 +1,229 @@
+'use strict';
+// Offline UI regression: real panel callbacks, synthetic task rows and an in-memory host video button.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const source = fs.readFileSync(path.join(__dirname, 'welfare.js'), 'utf8');
+const marker = "  return 'WFP_READY';";
+assert.equal(source.split(marker).length, 2);
+const instrumented = source.replace(marker, `
+  const fixture = window.fixture, reply = data => ({success:true, code:'OK', data});
+  identity = async () => (state.identity = {}); sameIdentity = async () => true;
+  ledgerHas = () => false; ledgerMark = () => {}; dumpTasksDigest = () => {};
+  home = async () => reply({});
+  resource = async () => { fixture.reads++; return reply({content: fixture.groups}); };
+  signinQuery = async () => fixture.badQuery ? {success:false,code:'READ_ERROR'} :
+    reply({todaySigned:fixture.signed, videoTask:fixture.video});
+  signinSign = async () => {
+    fixture.signs++;
+    if (fixture.denySign) return {success:false, code:'DECLINED'};
+    fixture.signed = true;
+    if (fixture.stopOnSign) state.stop = true;
+    if (fixture.changeOnSign) state.accountChanged = true;
+    if (fixture.failAfterSign) fixture.badQuery = true;
+    return reply({});
+  };
+  taskProfile = t => (t.raw || t).event === 'quark_motivational_video' ? {cap:1, label:'视频'} : null;
+  trigger = () => { fixture.unexpected++; throw Error('No write allowed for a video'); };
+  // Exercise the actual full-button → sign routing, but no other task handlers or network.
+  runBigAward = runGames = runSearch = runDaily = async () => {};
+  pilotNothingLeft = async () => true; sleep = async () => {};
+  const group = runSigninGroup;
+  runSigninGroup = (...args) => { fixture.groupCalls++; return group(...args); };
+  const clickRun = panelRun; let lastClick;
+  panelRun = (mode, options) => { fixture.entries.push(mode); return lastClick = clickRun(mode, options); };
+  // Local receipt fixtures only. Never call a business callback; fetch and trigger remain disabled.
+  async function receiptFixture(kind) {
+    const savedGuard=guard, savedLedger=ledgerMark, savedReport=state.report, savedStop=state.stop;
+    const report=state.report=newReport('full'), task={id:81501, name:'测试记录', module:'测试', state:1,
+      progress:0, target:1, dayTimes:{progress:0,target:1}};
+    let lookups=0, ledgerWrites=0;
+    const qty=kind === 'zero' ? 0 : kind === 'valid' ? '1' : null;
+    const selected=()=>taskSelected(task), wasSelected=selected();
+    try {
+      guard=async()=>{
+        lookups++;
+        if (kind==='global-stop') {state.stop=true; report.stopReason='ACCOUNT_CHANGED';return null;}
+        if (kind==='no-reply') return null;
+        return reply({prizes:qty==null?[]:[{win:true,rewardItem:{amount:qty}}]});
+      };
+      ledgerMark=()=>{ ledgerWrites++; };
+      if (kind==='unchecked') setTaskSelected(task,false);
+      const attempt=()=>runOneVideoTask({...task},report,{requireSelected:true});
+      await attempt();
+      if (kind!=='valid') {await attempt(); await attempt();}
+      panelRenderStatus();
+      return {lookups,ledgerWrites,held:heldThisRun(report,task),otherHeld:heldThisRun(report,task.id+1),
+        newRunHeld:heldThisRun(newReport('full'),task),selected:selected(), stopped:state.stop,reason:report.stopReason,
+        summary:panelStatusEl.textContent, heldCount:Object.keys(report.heldTasks||{}).length};
+    } finally {
+      if (kind==='unchecked') setTaskSelected(task,wasSelected);
+      guard=savedGuard;ledgerMark=savedLedger;state.report=savedReport;state.stop=savedStop;
+    }
+  }
+  window.testPanel = {mountPanel, state, refreshTaskList, refreshSigninOnReturn, receiptFixture, wait:() => lastClick};
+${marker}`);
+
+class Element {
+  constructor(tag) { Object.assign(this, {tag, className:'', attrs:{}, listeners:{}, dataset:{}, style:{}, children:[], _text:'', clicks:0}); }
+  get childNodes() { return this.children; } get firstChild() { return this.children[0]; }
+  set textContent(s) { this._text = String(s); this.children = []; }
+  get textContent() { return this._text + this.children.map(n => n.textContent).join(''); }
+  get classList() { const el = this; return {
+    contains: k => el.className.split(/\s+/).includes(k),
+    add(k) { if (!this.contains(k)) el.className += ' ' + k; },
+    remove(k) { el.className = el.className.split(/\s+/).filter(x => x !== k).join(' '); },
+    toggle(k) { if (this.contains(k)) this.remove(k); else this.add(k); }
+  }; }
+  appendChild(n) { this.children.push(n); n.parentElement = this; return n; }
+  removeChild(n) { this.children.splice(this.children.indexOf(n), 1); }
+  where(test) { return [...(test(this) ? [this] : []), ...this.children.flatMap(c => c.where(test))]; }
+  contains(el) { for (let n = el; n; n = n.parentElement) if (n === this) return true; return false; }
+  querySelector(s) { return this.where(n => n.classList.contains(s.slice(1)))[0] || null; }
+  closest(selector) {
+    for (let n = this; n; n = n.parentElement) {
+      if (selector === '[data-task-id]' ? 'data-task-id' in n.attrs :
+          ['签到','每日签到','签到奖励'].includes(n.attrs['aria-label'])) return n;
+    }
+    return null;
+  }
+  getAttribute(k) { return this.attrs[k] ?? null; } setAttribute(k,v) { this.attrs[k] = String(v); }
+  getClientRects() { return this.hidden ? [] : [{}]; } scrollIntoView() { this.scrolled = true; }
+  addEventListener(k,fn) { (this.listeners[k] ||= []).push(fn); }
+  emit(k) { for (const fn of this.listeners[k] || []) fn({preventDefault(){},stopPropagation(){}}); }
+  click() { if (!this.disabled) { this.clicks++; this.emit('click'); } }
+}
+const row = (id, name, extra = {}) => ({id, name, event:'quark_motivational_video', state:0,
+  taskType:'everyday', progress:0, target:1, dayTimes:{progress:0,target:1}, ...extra});
+function setup(storage = new Map()) {
+  const body = new Element('body'), document = new Element('document');
+  Object.assign(document, {body, head:new Element('head'), hidden:false, createElement:t => new Element(t),
+    getElementById:id => body.where(n => n.id === id)[0],
+    querySelectorAll:() => body.where(n => n.tag === 'button' || n.tag === 'a' || n.attrs.role === 'button')});
+  const fixture = {reads:0, signs:0, groupCalls:0, unexpected:0, signed:false, entries:[],
+    groups:[{attributes:{module_name:'测试分类'},taskList:[row(81101,'已达标',{progress:1}), row(81102,'未支持',{event:'ui_fixture'})]}],
+    video:row(81103,'签到视频任务')};
+  const window = new Element('window'); window.fixture = fixture; window.top = window;
+  const noNetwork = () => { fixture.unexpected++; throw Error('Network disabled in UI regression'); };
+  const storageApi = {getItem:k => storage.get(k) ?? null, setItem:(k,v) => storage.set(k,String(v)), removeItem:k => storage.delete(k)};
+  Object.assign(window, {fetch:noNetwork, localStorage:storageApi});
+  const location = new URL('https://b.quark.cn/apps/qk_rewards_center/routes/home');
+  const noop = () => {}, noTimer = () => 1;
+  const ctx = {window, document, location, localStorage:storageApi, URL, URLSearchParams, fetch:noNetwork,
+    console:{log:noop,warn:noop,error:noop}, setTimeout:noTimer, clearTimeout:noop, setInterval:noTimer,
+    requestAnimationFrame:noTimer, cancelAnimationFrame:noop, clearInterval:noop, getComputedStyle:() => ({visibility:'visible'})};
+  assert.equal(vm.runInNewContext(instrumented,ctx),'WFP_READY');
+  const api = window.testPanel; api.mountPanel();
+  const panel = document.getElementById('wfp-panel'); assert.ok(panel, 'real panel mounted');
+  const byClass = k => panel.where(n => n.classList.contains(k));
+  const group = name => byClass('wfp-group').find(n => n.children[1]?.textContent === name);
+  const button = (text, node=panel) => node.where(n => n.tag === 'button' && n.textContent === text)[0];
+  const click = async (text, node) => { const b=button(text,node); assert.ok(b && !b.disabled,text); b.click(); await api.wait(); };
+  function check(name,selected) {
+    const box = panel.where(n => n.attrs['aria-label'] === '自动任务：' + name)[0]; assert.ok(box,name);
+    box.checked = selected; box.emit('change');
+  }
+  function original(label='观看签到视频', owner) {
+    const at = owner ? body.appendChild(new Element('div')) : body;
+    if (owner) at.setAttribute('data-task-id',owner);
+    const b = at.appendChild(new Element('button')); b.textContent = label; return b;
+  }
+  function progress(done,total) {
+    assert.ok(byClass('wfp-status')[0].textContent.includes('任务进度：'+done+'/'+total+'\n'));
+    assert.ok(byClass('wfp-status')[0].textContent.includes('待做任务：'+(total-done)+' 条'));
+    assert.equal(group('模块完成度').children.at(-1).textContent, done+'/'+total);
+    if (api.state.report?.snapshot) assert.equal(api.state.report.snapshot.videoTasks,total-done);
+  }
+  return {api, fixture, panel, storage, original, check, click, button, byClass, group, progress};
+}
+
+(async () => {
+  const u = setup();
+  assert.ok(u.byClass('wfp-status')[0].textContent.includes('任务进度：—'));
+  assert.equal(u.group('模块完成度').children.at(-1).textContent,'—');
+  assert.ok(u.button('全自动（最多 3 轮）')); assert.ok(u.panel.textContent.includes('按勾选执行'));
+  await u.click('刷新数据'); u.progress(1,2);
+  const reads = u.fixture.reads;
+  u.check('签到视频任务',false); u.progress(1,1);
+  assert.equal(u.group('签到').children.at(-1).textContent,'0/0');
+  u.check('已达标',false); u.progress(0,0); assert.ok(u.panel.textContent.includes('未勾选可执行任务'));
+  u.check('签到视频任务',true); u.progress(0,1);
+  assert.equal(u.fixture.reads,reads,'checkbox changes do not need any fetch');
+  const restarted = setup(u.storage); await restarted.click('刷新数据'); restarted.progress(0,1);
+  u.check('已达标',true); u.progress(1,2);
+  u.fixture.video.dayTimes.progress=1; await u.api.refreshTaskList(); u.progress(2,2);
+  assert.equal(u.fixture.unexpected,0);
+  console.log('PASS progress: 1/2 → 1/1 → 0/0 → 0/1; categories, pending, persistence, refreshed readback');
+
+  for (const entry of ['单独签到','一键','去看视频']) {
+    const x=setup(); await x.click('刷新数据');
+    x.fixture.signed = entry === '一键';
+    const orig=x.original('去看视频',81103), wrong=x.original('观看签到视频',81199);
+    await x.click(entry,entry === '一键' ? x.group('签到') : x.panel);
+    assert.equal(x.fixture.groupCalls,1,entry);
+    assert.equal(x.fixture.entries.at(-1),'signin'); assert.equal(x.fixture.signs,entry==='一键'?0:1);
+    assert.equal(orig.clicks,1,entry); assert.equal(wrong.clicks,0); assert.equal(x.fixture.unexpected,0);
+    assert.equal(x.api.state.report.snapshot.todaySigned,true);
+    assert.ok(x.panel.classList.contains('wfp-min')); assert.ok(x.panel.textContent.includes('等待签到视频观看结果'));
+    x.progress(1,2); // Simply opening the player is not a completed view.
+    x.fixture.video.state=2; await x.api.refreshSigninOnReturn(); x.progress(2,2);
+    assert.equal(x.api.state.signinVideoId,null); assert.equal(x.button('去看视频').disabled,true);
+  }
+  console.log('PASS signin: standalone, category and row use the same real-page entry; return refresh, not click, counts completion');
+
+  for (const scenario of ['unchecked','already-done','declined','stopped','unconfirmed','ambiguous','absent','wrong-owner']) {
+    const x=setup(); const original=x.original('观看签到视频',scenario==='wrong-owner'?81199:81103);
+    const second = scenario==='ambiguous' ? x.original() : null;
+    if (scenario==='absent') original.hidden=true;
+    if (scenario==='already-done') x.fixture.video.state=7;
+    await x.click('刷新数据');
+    if(scenario==='unchecked') x.check('签到视频任务',false);
+    if(scenario==='declined') x.fixture.denySign=true;
+    if(scenario==='stopped') x.fixture.stopOnSign=true;
+    if(scenario==='unconfirmed') x.fixture.failAfterSign=true;
+    await x.click('单独签到');
+    assert.equal(x.fixture.signs,1,scenario); assert.equal(original.clicks,0,scenario); assert.equal(second?.clicks??0,0,scenario);
+    assert.equal(x.fixture.unexpected,0,scenario);
+    const fallback = ['ambiguous','absent','wrong-owner'].includes(scenario);
+    assert.equal(x.panel.classList.contains('wfp-min'),fallback,scenario);
+    assert.equal(x.api.state.signinVideoId, fallback ? 81103 : null,scenario);
+    if (scenario==='unconfirmed') assert.equal(x.api.state.report.ok,false);
+  }
+  console.log('PASS guards: unchecked, complete, rejected, stopped, read failure, ambiguous/missing/wrong original control');
+  for (const scenario of ['pending','already-signed','unchecked','completed','declined','account-change']) {
+    const x=setup();
+    x.fixture.signed = scenario === 'already-signed';
+    x.fixture.denySign = scenario === 'declined';
+    x.fixture.changeOnSign = scenario === 'account-change';
+    if (scenario === 'completed') x.fixture.video.state = 2;
+    await x.click('刷新数据');
+    if (scenario === 'unchecked') x.check('签到视频任务',false);
+    const original=x.original();
+    await x.click('全自动（最多 3 轮）');
+    assert.equal(x.fixture.entries.at(-1),'full',scenario);
+    assert.equal(x.fixture.groupCalls,1,'full does not execute a second sign route');
+    assert.equal(x.fixture.signs,scenario==='already-signed'?0:1,scenario);
+    const waiting = scenario==='pending' || scenario==='already-signed';
+    assert.equal(x.api.state.signinVideoId,waiting?81103:null,scenario);
+    assert.equal(original.clicks,0,'automatic run never opens a player in the background');
+    if (scenario==='account-change') assert.equal(x.api.state.report.stopReason,'ACCOUNT_CHANGED');
+    if (scenario==='declined') assert.equal(x.api.state.report.ok,false);
+    assert.equal(x.fixture.unexpected,0,scenario);
+  }
+  console.log('PASS full: same sign-group entry, one daily check-in, selected pending video only, account change stops before video');
+  for (const kind of ['empty','zero','no-reply','unchecked','global-stop','valid']) {
+    const x=setup(); const out=await x.api.receiptFixture(kind);
+    const shouldHold=['empty','zero','no-reply'].includes(kind);
+    assert.equal(out.lookups,kind==='unchecked'?0:1,kind+' never repeats a submission');
+    assert.equal(out.ledgerWrites,kind==='valid'?1:0,kind+' no invented local progress');
+    assert.equal(out.held,shouldHold,kind);assert.equal(out.heldCount,shouldHold?1:0,kind);
+    assert.equal(out.otherHeld,false);assert.equal(out.newRunHeld,false);
+    assert.equal(out.selected,kind!=='unchecked');assert.equal(out.stopped,kind==='global-stop');
+    if (kind==='global-stop') assert.equal(out.reason,'ACCOUNT_CHANGED');
+    if (shouldHold) assert.match(out.summary,/本次跳过：1 项/);
+    assert.equal(x.fixture.unexpected,0);
+  }
+  console.log('PASS receipts: no selection = zero requests; empty/zero/missing reply = one attempt across three visits; no invented progress, global stop preserved');
+  console.log('WELFARE_PANEL_OK');
+})().catch(e=>{console.error(e);process.exitCode=1;});
