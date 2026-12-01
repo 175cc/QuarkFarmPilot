@@ -4,7 +4,9 @@
 
 ## 当前装机版本
 
-- `dev/QuarkFarmPilot-0.1.182.apk`（versionCode 182），SHA-256 `97d5c8eaa49800830c5cef8b4ab55312fc09da263b5d44d7a7488279c7feec28`，`dist/` 有同名副本。
+- `dev/QuarkFarmPilot-0.1.183.apk`（versionCode 183），SHA-256 `efb2f6c14f424e9ce3499ca33f26ac4ee57bf4b12fad355adee4ad111abf59cf`，`dist/` 有同名副本并已进校验表。
+- **0.1.183 只改一处**：`welfare.js` 里 1794628「体验千问」的画像从 `awardOnly`（等手动「去完成」）改为通用两段式 `complete→award`（`autoCompleteFromIdle: true`，`publishId 9860 / value 1` 不变），与去百度/去携程同型。真机实测该任务不需要点「去完成」。
+- 0.1.182 装机版本保留：`dev/QuarkFarmPilot-0.1.182.apk`（versionCode 182），SHA-256 `97d5c8eaa49800830c5cef8b4ab55312fc09da263b5d44d7a7488279c7feec28`。
 - **0.1.182 起不再提供任何施肥功能**：手动「连续施肥 / 停止施肥」按钮、次数输入框、主动 `POST /watering` 链路、施肥配额状态、施肥错误码表全部删除。面板也不再显示「今日施肥次数 / 本平台剩余 / 最近施肥扣除」。
 - 仅保留两处只读：页面自己施肥时的响应镜像（只同步余额进度）、服务端流水里「施肥N次」的统计（只写日志）。
 - 2026-12-01 装机验证通过，真机面板显示：

@@ -188,7 +188,8 @@ async function welfareTests() {
 
   const tao = {id: 1788063, event: 'call_app_token', state: 0, target: 1, progress: 0, dayTimes: {target: 1, progress: 0}};
   const dianping = {id: 1786641, event: 'call_app_token', state: 0, target: 1, progress: 0, dayTimes: {target: 1, progress: 0}};
-  const unrelated = {id: 1794628, event: 'call_app_token', state: 0, target: 1, progress: 0, dayTimes: {target: 1, progress: 0}};
+  const qianwen = {id: 1794628, event: 'call_app_token', state: 0, target: 1, progress: 0, dayTimes: {target: 1, progress: 0}};
+  const unrelated = {id: 9990001, event: 'call_app_token', state: 0, target: 1, progress: 0, dayTimes: {target: 1, progress: 0}};
   for (const task of [tao, dianping]) {
     const profile = api.taskProfile(task);
     assert.equal(profile.awardOnly, undefined, 'trial items should use complete→award rather than award-only');
@@ -200,8 +201,20 @@ async function welfareTests() {
     assert.equal(calls[0].publishId, 10747);
     if (task.id === 1786641) assert.equal(calls[0].extraParams.biz_award_type, 'video');
   }
+  // 1794628 体验千问：真机实测无需「去完成」，与去百度/去携程同型，idle state 直接 complete→award
+  const qwProfile = api.taskProfile(qianwen);
+  assert.equal(qwProfile.awardOnly, undefined, 'qianwen must not be award-only');
+  assert.equal(qwProfile.autoCompleteFromIdle, true);
+  assert.equal(qwProfile.publishIdValue, 9860);
+  assert.equal(api.shouldSkipIdleExternalTask(qianwen, {skipJumpZero: true}), false,
+    'qianwen no longer waits for a manual App jump');
+  const qwCalls = await api.runTask(qianwen);
+  assert.deepEqual(Array.from(qwCalls, x => x.type), ['complete', 'award'],
+    'qianwen runs the generic two-phase trigger from idle state');
+  assert.equal(qwCalls[0].publishId, 9860);
+  assert.equal(qwCalls[0].value, 1);
   assert.equal(api.shouldSkipIdleExternalTask(unrelated, {skipJumpZero: true}), true,
-    'other idle App-jump tasks retain the previous skip rule');
+    'unprofiled idle App-jump tasks retain the skip rule');
   for (const fn of ['runVideos', 'runGames', 'runDaily', 'runBigAward', 'runSearch', 'pilotNothingLeft']) {
     const at = source.indexOf('async function ' + fn + '(');
     assert.notEqual(at, -1, 'function exists: ' + fn);

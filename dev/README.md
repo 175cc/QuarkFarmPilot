@@ -10,8 +10,8 @@
 
 ## 版本
 
-- 当前 `0.1.182` / `versionCode 182`。
-- 0.1.180 是基线（tag `baseline-0.1.180`）；0.1.181 接入服务端流水；0.1.182 移除施肥功能。三者都已装机验证并打 tag。
+- 当前 `0.1.183` / `versionCode 183`（1794628 改走通用两段式）。
+- 0.1.180 是基线（tag `baseline-0.1.180`）；0.1.181 接入服务端流水；0.1.182 移除施肥功能；0.1.183 修 1794628 画像。
 - 不要复用 0.1.170～0.1.174 的版本号，那条线已封存在 `archive/后续改动-0.1.170至0.1.174/`。
 
 ## 工具链与签名
@@ -29,7 +29,31 @@ sh build.sh                      # /sdcard 挂载为 noexec，必须用 sh 调�
 ```
 
 - 构建流程：`node --check` 三个脚本 → javac(Entry) → d8 → pack.py（含 AXML 与 assets）→ apksig v1+v2 签名并验签。
-- 产出：`QuarkFarmPilot-0.1.182.apk`。
+- 产出：`QuarkFarmPilot-0.1.183.apk`。
+
+## 0.1.183 改动：1794628「体验千问」不再等手动跳转
+
+真机实测：1794628 与去百度/去携程同型，页面上不需要点「去完成」，返回后按钮直接变「领取」。
+原画像把它标成 `awardOnly: true`，`runOneVideoTask` 的 award-only 分支在 `state=0` 时直接
+`log('还未完成 App 跳转…')` 并 return，导致协议侧零请求。
+
+改法（`welfare.js` `TESTED_TASKS[1794628]`）：
+
+```js
+1794628: {cap: 1, twoPhase: true, label: '已实测', publishIdValue: 9860, value: 1,
+  autoCompleteFromIdle: true},
+```
+
+- 去掉 `awardOnly`：`runOneVideoTask` 不再走 award-only 分支，改走通用两段式
+  `complete(state 0→1) → award(state 1→2)`。
+- 加 `autoCompleteFromIdle`：`shouldSkipIdleExternalTask` 返回 false，`runDaily`
+  的 `skipJumpZero` 与 `pilotNothingLeft` 都不会把它当「需跳转任务」跳过。
+- `publishId=9860`、`value=1` 保持 HAR 抓包值不变；`twoPhase` 字段当前无读取点，仅留档。
+- 面板徽标由「待实测 · 需先跳转完成」变为「已实测」。
+
+回归：`test-task-selection.cjs` 新增三条断言——画像无 `awardOnly`、idle state 不跳过、
+`runTask` 实际发出 `['complete','award']` 且首包带 `publishId=9860 / value=1`；
+原「其它 App 跳转任务仍跳过」的断言改用无画像 id `9990001` 承载，21/21 仍全过。
 
 ## 0.1.182 改动：整体移除施肥功能
 

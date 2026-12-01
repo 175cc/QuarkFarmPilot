@@ -86,8 +86,10 @@
       autoCompleteFromIdle: true},
     1786641: {cap: 1, twoPhase: true, label: '试运行：complete→award', publishIdValue: 10747, value: 1,
       autoCompleteFromIdle: true, extraParams: {biz_award_type: 'video'}},
-    // HAR抓包：1794628 体验千问；直接发 award，次日从运行日志核对响应。
-    1794628: {cap: 1, twoPhase: true, label: '待实测', publishIdValue: 9860, value: 1, awardOnly: true},
+    // 1794628 体验千问：真机实测不需要点「去完成」，与去百度/去携程同型，
+    // 直接走通用两段式 complete→award；state=0 不再被「需先跳转」拦下。
+    1794628: {cap: 1, twoPhase: true, label: '已实测', publishIdValue: 9860, value: 1,
+      autoCompleteFromIdle: true},
   };
   // 列表过滤：砸金蛋任务不再隐藏；仅保留「明确无奖励」的 id 排除
   const ONLY_TASK_IDS = [];                   // 空数组 = 不限制 id；要只留指定任务时填 id
