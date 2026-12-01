@@ -232,6 +232,14 @@ function fixture(opts = {}) {
     if (method === 'GET' && c.path === '/home') return reply(raw, ok(home(uid)));
     if (method === 'GET' && c.path === '/task/queryTaskList') return reply(raw, success(clone(byOwner.get(uid))));
     if (method === 'GET' && c.path === '/task/querySignIn') return reply(raw, ok({todayCompleted: signed.get(uid)}));
+    // 只读入账流水：今日正数入账 + 负数支出 + 昨日记录，供「今日获取肥料」汇总。
+    if (method === 'GET' && c.path === '/manureHis') {
+      const now = Date.now(), day = 24 * 60 * 60 * 1000;
+      return reply(raw, {success: true, code: 'OK', data: [
+        {createTime: now, detail: '+1600', from: '夸克农场', title: '任务奖励'},
+        {createTime: now - 1000, detail: '-3000', from: '支付宝农场', title: '施肥5次'},
+        {createTime: now - day, detail: '+9999', from: '夸克农场', title: '任务奖励'}]});
+    }
     if (method === 'GET' && c.path === '/api/v1/ssr/async-fetch/quark_baba_farm/index') {
       return reply(raw, ok({initialProps: {initialData: {homeData: home(uid)}}}));
     }

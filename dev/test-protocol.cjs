@@ -43,6 +43,15 @@ function build(initial = ad, options = {}) {
     }
     if (options.hideDuringRead) page.document.hidden = true;
     let payload;
+    if (path === '/manureHis') {
+      // 只读入账流水：今日两条正数 + 一条负数 + 一条昨天，用于验证当天正数汇总。
+      const now = Date.now(), day = 24 * 60 * 60 * 1000;
+      return {ok:true,status:200,url,json:async()=>({success:true,code:'OK',data:[
+        {createTime:now,detail:'+1600',from:'夸克农场',title:'任务奖励'},
+        {createTime:now-1000,detail:'+500',from:'夸克农场',title:'明日肥料'},
+        {createTime:now-2000,detail:'-3000',from:'支付宝农场',title:'施肥5次'},
+        {createTime:now-day,detail:'+9999',from:'夸克农场',title:'任务奖励'}]})};
+    }
     if (path === '/home') payload = home(posted ? 7783 : 6583);
     else if (path === '/task/queryTaskList') {
       const seq = options.beforeSeq;
@@ -89,7 +98,8 @@ function build(initial = ad, options = {}) {
   console.log('PASS: no calls for untrusted click, hidden page, or wrong URL');
 
   const unsupported=build([{...ad,id:1,event:'baba_call_welfare_event'}]); await flush();
-  assert.equal(unsupported.list.children.length,0); assert.equal(unsupported.calls.length,3);
+  // 刷新链路：/home + queryTaskList + querySignIn + manureHis（只读流水）。
+  assert.equal(unsupported.list.children.length,0); assert.equal(unsupported.calls.length,4);
   const otherVideo=build({...ad,id:1784421},{after:[{...ad,id:1784421,dayTimes:{progress:4,target:15}}]});
   assert.equal(otherVideo.list.children.length,1);
   trustedClick(otherVideo.button()); await flush();

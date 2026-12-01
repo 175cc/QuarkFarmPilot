@@ -170,7 +170,7 @@ async function idleCheck(opts){const t=fixture(opts);const c=await t.api.refresh
   assert.equal(waters,2);assert.equal(t.api.state.waterLeft,3);assert.equal(t.api.state.waterLeftEstimated,true);
   gate.resolve(ok(home(3,true)));await settle(t,pending);
   assert.equal(t.api.state.waterLeft,3);assert.equal(t.api.state.waterLeftEstimated,false);
-  assert.match(t.ui.stats.textContent,/今日剩余 3 次/);assert.doesNotMatch(t.ui.stats.textContent,/估算待回查/);
+  assert.match(t.ui.stats.textContent,/本平台剩余：3 次/);assert.doesNotMatch(t.ui.stats.textContent,/估算待回查/);
  });
  await check('跨端又消耗次数：以结束GET权威结果为准，不能只减本机2次',async()=>{
   let homes=0,waters=0;const t=fixture({route(c,u){

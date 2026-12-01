@@ -5,6 +5,8 @@
   if (!isFarm()) return 'QFP_SKIP';
   const ID = 'eta-quark-farm-pilot';
   const TASK_PATH = '/task/queryTaskList';
+  const MANURE_PATH = '/manureHis';
+  const MANURE_PAGE_SIZE = 50;
   const TASK_LIMIT = 80;
   // 协议自检常量：只用于验证页面桥能否签名与取参，不构成任何业务请求。
   const SELF_CHECK_SALT = 'sy5th908xb9bmgiz2ssy0cykzezkq1jf';
@@ -102,7 +104,8 @@
     todayWatered: null, taskReward: null, lastCost: null,
     giftReady: null, giftTimes: null, giftNeed: null, giftRound: null, waterLeft: null, waterLeftEstimated: false,
     signPulled: null, tmrReceived: null, tmrAmount: null, tmrReceivedDay: null,
-    todayGain: null, todayGainKey: null };
+    todayGain: null, todayGainKey: null,
+    manureToday: null, manureAt: null, manureCount: null, manureItems: null, manureWatered: null };
   const localDay = () => { const d = new Date(); return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); };
   // 今日获取肥料：优先服务端字段；没有就按本机记录（签到/任务/礼包/明日礼包）累计。
   const GAIN_KEY = 'qfp_gain_v1';
@@ -189,8 +192,15 @@
     } catch (_) {}
   }
   function gainLines(limit) {
+    const n = limit > 0 ? limit : 5;
+    // 服务端流水优先：它包含本机台账看不到的入账（广告、游戏、跨端奖励）。
+    if (Array.isArray(state.manureItems) && state.manureItems.length) {
+      const rows = state.manureItems.slice(-n).reverse();
+      return '服务端入账明细（最近 ' + rows.length + ' 条）：\n' +
+        rows.map(it => '· ' + it.t + ' ' + it.s + ' +' + it.a).join('\n');
+    }
     const g = gainRead();
-    const items = g.items.slice(-(limit > 0 ? limit : 5)).reverse();
+    const items = g.items.slice(-n).reverse();
     if (!items.length) return '本机入账明细：暂无';
     return '本机入账明细（最近 ' + items.length + ' 条）：\n' +
       items.map(it => '· ' + it.t + ' ' + it.s + ' +' + it.a).join('\n');
@@ -210,6 +220,69 @@
     return null;
   }
   let gainShapeLogged = false;
+  // 服务端入账流水：GET /manureHis 返回 {success,code,data:[{createTime,detail,from,title}]}。
+  // detail 是带符号字符串（"+1600" / "-3000"）。只累计当天且为正的入账，
+  // 让「今日获取肥料」用服务端事实，不再依赖本机台账估算。
+  function manureAmount(raw) {
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+    if (typeof raw !== 'string') return null;
+    const m = raw.replace(/\s+/g, '').match(/^([+-]?)(\d+(?:\.\d+)?)$/);
+    if (!m) return null;
+    const n = Number(m[2]);
+    if (!Number.isFinite(n)) return null;
+    return m[1] === '-' ? -n : n;
+  }
+  function dayStartMs() {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  }
+  function gainStampOf(ms) {
+    const d = new Date(ms);
+    return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+  // 只取当天入账；跨天边界用本地零点，与服务端 createTime 毫秒时间戳对齐。
+  function readManureToday(rows) {
+    if (!Array.isArray(rows)) return null;
+    const start = dayStartMs(), end = start + 24 * 60 * 60 * 1000;
+    let total = 0, counted = 0;
+    const items = [];
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const at = num(row.createTime);
+      if (at === null || at < start || at >= end) continue;
+      const amount = manureAmount(row.detail);
+      if (amount === null || amount <= 0) continue;
+      total += amount; counted += 1;
+      if (items.length < 40) items.push({t: gainStampOf(at), s: taskLabel(row.title) || '其他', a: amount});
+    }
+    // 施肥流水跨平台合并（夸克/支付宝/UC…），"施肥5次" 一行代表 5 次，用于今日施肥次数。
+    let watered = 0, waterRows = 0;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const at = num(row.createTime);
+      if (at === null || at < start || at >= end) continue;
+      const amount = manureAmount(row.detail);
+      if (amount === null || amount >= 0) continue;
+      const title = taskLabel(row.title);
+      const m = title.match(/^施肥\s*(\d+)\s*次$/);
+      if (m) { watered += Number(m[1]); waterRows += 1; }
+    }
+    return {total: total, count: counted, items: items, scanned: rows.length,
+      watered: watered, waterRows: waterRows};
+  }
+  function applyManure(rows, source) {
+    const summary = readManureToday(rows);
+    if (!summary) return false;
+    state.manureToday = summary.total;
+    state.manureAt = Date.now();
+    state.manureCount = summary.count;
+    state.manureItems = summary.items;
+    state.manureWatered = summary.watered;
+    jsLog('[manure] ' + source + ' 服务端今日入账 +' + summary.total +
+      '（' + summary.count + '/' + summary.scanned + ' 条命中当天）' +
+      '；今日施肥流水 ' + summary.watered + ' 次/' + summary.waterRows + ' 行');
+    return true;
+  }
   const SIGN_TIMEOUT_MS = 15000;
   let signDay = localDay();
   let signAttempt = null, signAttemptSequence = 0, signTimeout = null;
@@ -613,7 +686,15 @@
       const listRes = await protocolRequest(TASK_PATH, c);
       if (!protocolOK(listRes)) throw protocolFailure('任务列表回查未成功');
       accept(TASK_PATH, listRes, c);
-      await pullSign(); pullAt = Date.now();
+      await pullSign();
+      // 只读补拉服务端入账流水，用于「今日获取肥料」；失败不阻断其余刷新。
+      try {
+        const his = await protocolRequest(MANURE_PATH, c);
+        if (his && his.success === true && Array.isArray(his.data))
+          applyManure(his.data, 'pull:' + reason);
+        else jsLog('[manure] 流水回查未成功：' + protocolCode(his));
+      } catch (e) { jsLog('[manure] 流水回查失败：' + (e && e.qfpMessage || '异常')); }
+      pullAt = Date.now();
       if (text) draw();
       jsLog('[refresh] 当前号首页/任务/签到已重拉 v=' + c.version + ' tasks=' + tasks.length);
     } catch (error) {
@@ -703,9 +784,11 @@
     text.textContent = '签到：' + (labels[signStatus] || labels.unread) +
       (noteVisible && signNote ? '\n' + signNote : '') +
       '\n肥料：' + (state.balance ?? (balanceNeedsRefresh ? '待页面刷新' : '—')) +
-      '\n今日获取肥料：' + (state.todayGain !== null
-        ? state.todayGain + (state.todayGainKey ? '（' + state.todayGainKey + '）' : '')
-        : '本机记录 +' + gainRead().total) +
+      '\n今日获取肥料：' + (state.manureToday !== null
+        ? state.manureToday + '（服务端流水 ' + state.manureCount + ' 笔）'
+        : state.todayGain !== null
+          ? state.todayGain + (state.todayGainKey ? '（' + state.todayGainKey + '）' : '')
+          : '本机记录 +' + gainRead().total) +
       '\n' + gainLines(5) +
       '\n明日礼包金额：' + (state.tmrAmount ?? state.tomorrow ?? '—') +
       (state.tmrReceived === null ? '' : state.tmrReceived ? '（今日已领）' : '（今日未领）') +
@@ -713,9 +796,11 @@
         (state.giftReady ? '可领取' : '未达标') +
         (state.giftTimes !== null && state.giftNeed !== null ? ' ' + state.giftTimes + '/' + state.giftNeed : '') +
         (state.giftRound === null ? '' : ' · 第' + state.giftRound + '轮')) +
-      '\n今日施肥次数：' + (state.todayWatered ?? '未取得服务端计数') +
-      (state.waterLeft === null ? '' : '（今日剩余 ' + state.waterLeft + ' 次' +
-        (state.waterLeftEstimated ? '，估算待回查' : '') + '）') +
+      '\n今日施肥次数：' + (state.manureWatered !== null
+        ? state.manureWatered + ' 次（服务端流水，跨平台合计）'
+        : state.todayWatered !== null ? state.todayWatered + ' 次（服务端）' : '未取得服务端计数') +
+      (state.waterLeft === null ? '' : '\n本平台剩余：' + state.waterLeft + ' 次' +
+        (state.waterLeftEstimated ? '（估算待回查）' : '')) +
       '　多平台合计上限 ' + WATER_DAILY_CAP + ' 次' +
       (signProtoReward ? '\n' + signProtoReward : '') +
       (state.taskReward === null ? '' : '\n任务领奖：+' + state.taskReward) +
@@ -731,7 +816,7 @@
     try {
       const u = new URL(raw, location.href);
       if (u.origin === 'https://farm-server.quark.cn' &&
-        ['/task/querySignIn','/task/triggerSignIn','/watering','/home','/task/drawCustomTaskAward', TASK_PATH].includes(u.pathname)) {
+        ['/task/querySignIn','/task/triggerSignIn','/watering','/home','/task/drawCustomTaskAward', MANURE_PATH, TASK_PATH].includes(u.pathname)) {
         // 只从页面自己发出的任务列表请求里取这两个参数，除此之外的参数一律丢弃。
         if (captureCredentials && u.pathname === TASK_PATH) retainTaskParams(u);
         return u.pathname;
@@ -801,6 +886,12 @@
       tasks = rows;
       if (taskList) drawTasks();
       drawProtocol();
+      return;
+    }
+    if (path === MANURE_PATH) {
+      // manureHis 的 data 本身就是数组，不是对象；这里不走 d.data。
+      if (Array.isArray(d)) applyManure(d, 'page');
+      if (text) draw();
       return;
     }
     if (path === '/home') applyHome(d);
@@ -1196,6 +1287,11 @@
       u.searchParams.set('kps', c.kps); u.searchParams.set('appId', c.appId);
       u.searchParams.set('requestId', protocolUuid());
       if (path === '/home') u.searchParams.set('entry', 'personalcenter');
+      // manureHis 必须显式分页，否则只回 1 条（实测 pageNum=0&pageSize=50 与页面自身一致）。
+      if (path === MANURE_PATH) {
+        u.searchParams.set('pageNum', '0');
+        u.searchParams.set('pageSize', String(MANURE_PAGE_SIZE));
+      }
     }
     return u;
   }

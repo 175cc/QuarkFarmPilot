@@ -82,6 +82,12 @@
         seen.add(key);
         try { localStorage.setItem(SEEN_KEY, JSON.stringify(Array.from(seen).slice(-40))); } catch (_) {}
         eventCount++;
+        // 只记参数键名与分页类键值（不记 kps/token 等敏感值），用于确定主动补拉的参数。
+        const keys = [...u.searchParams.keys()];
+        const paging = keys.filter(k => /page|size|limit|offset|count|num/i.test(k))
+          .map(k => k + '=' + u.searchParams.get(k)).join('&');
+        log('[manure-v2] params keys=' + keys.filter(k => !/kps|token|sign|auth|cookie/i.test(k)).join(',') +
+          ' | paging=' + (paging || 'none'));
         const prefix = '[manure-v2] ' + String(method || 'GET').toUpperCase() + ' ' + u.host + u.pathname +
           ' status=' + status + ' type=' + String(contentType || '').slice(0, 80);
         if (historyRows) {

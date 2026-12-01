@@ -112,7 +112,7 @@ def manifest():
         S(name)
     body = build_ns_chunk(0x0100, "android", NS)
     body += build_start_tag("manifest", [("package", "io.eta.quarkfarm", False),
-        ("versionCode", 180, True), ("versionName", "0.1.180", True)])
+        ("versionCode", 181, True), ("versionName", "0.1.181", True)])
     body += build_start_tag("uses-sdk", [("minSdkVersion", 24, True), ("targetSdkVersion", 34, True)])
     body += build_end_tag("uses-sdk")
     body += build_start_tag("application", [("label", "夸克芭芭农场助手", True),
