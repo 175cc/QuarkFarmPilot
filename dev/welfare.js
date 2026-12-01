@@ -32,7 +32,7 @@
   if (window !== window.top) return 'WFP_SKIP_FRAME';
   if (!isWelfare()) return 'WFP_SKIP';
 
-  const VERSION = '0.5.61';
+  const VERSION = '0.5.62';
   const CORAL_HOST = 'https://coral2.quark.cn';
   const BAXIA_HOST = 'https://coral3.quark.cn';
   const API = '/quark/welfare/v5';
@@ -52,6 +52,8 @@
   const TASK_GAP_MAX_MS = 10000;
   const LOG_LIMIT = 400;
   const LEDGER_KEY = 'wfp_ledger_v1';
+  // 今日签到状态：只读查询到就记下，用于把「单独签到」按钮置灰（不做任何写操作）。
+  // null = 未知（尚未查询到），true = 今日已签到，false = 今日未签到。
   const UID_KEY = 'wfp_native_uid_v1';
   const RISK_RE = /(RISK|ILLEGAL|FORBID|ACCOUNT|AUTH|LOGIN|DENIED|BLOCK)/i;
   // 任务画像：1786329 / 1786461 已实测通过；其余激励视频任务同属 quark_motivational_video，
@@ -228,6 +230,7 @@
   }
 
   const state = {
+    todaySigned: null,
     running: false,
     stop: false,
     logs: [],
@@ -894,6 +897,9 @@
       signDays: signinData && signinData.data ? [signinData.data.completeDays, signinData.data.signDays] : null,
       videoTasks: null
     };
+    // 签到状态落 state：只读结果决定「单独签到」按钮是否可点。
+    if (report.snapshot.todaySigned === true) state.todaySigned = true;
+    else if (report.snapshot.todaySigned === false) state.todaySigned = false;
     state.taskList = listVideoTasks(resourceData, signinData);
     state.taskListReady = ok(resourceData) || state.taskList.length > 0;
     updateSelectedTaskCounts(report.snapshot);
@@ -922,11 +928,13 @@
       const result = await guard('signin', report, () => signinSign());
       if (!result || !ok(result)) return;
       ledgerMark('signin', null, {at: Date.now(), code: 'OK'});
+      state.todaySigned = true;
       log('日签提交成功：' + brief(result.data && result.data.signDate) +
         ' · 连续 ' + (result.data && result.data.state && result.data.state.currentStreak) + ' 天');
       return record(report, 'signin', {ok: true, code: 'OK'});
     }
     log('服务端确认今日已签到');
+    state.todaySigned = true;
     ledgerMark('signin', null, {at: Date.now(), code: 'ALREADY'});
     return record(report, 'signin', {ok: true, code: 'ALREADY'});
   }
@@ -1097,6 +1105,8 @@
         const res = await resource();
         const signin = await signinQuery();
         if (options.requireSignin && (!ok(res) || !ok(signin))) return null;
+        if (ok(signin) && signin.data && typeof signin.data.todaySigned === 'boolean')
+          state.todaySigned = signin.data.todaySigned;
         if (ok(res)) {
           state.taskList = listVideoTasks(res, ok(signin) ? signin : null);
           state.taskListReady = true;
@@ -1789,7 +1799,22 @@
       ' · kps ' + (state.identity ? '已获取' : '未获取') +
       ' · ucapi ' + (window.ucapi ? '可用' : '不可用') + '（仅内存，不显示原值）');
     panelStatusEl.textContent = lines.join('\n');
+    panelRefreshSigninBtn();
     if (panelScrollSync) panelScrollSync();
+  }
+  // 「单独签到」按钮状态：运行中禁用；检测到今日已签到也禁用（显示为不可选中）。
+  function panelSigninDisabled() {
+    return state.running || state.todaySigned === true;
+  }
+  function panelRefreshSigninBtn() {
+    panelBtns.forEach(b => {
+      if (b.dataset.mode !== 'signin') return;
+      const done = state.todaySigned === true;
+      b.disabled = panelSigninDisabled();
+      b.textContent = done ? '今日已签到' : '单独签到';
+      b.classList.toggle('wfp-btn-done', done);
+      b.title = done ? '服务端确认今日已签到' : '';
+    });
   }
   function panelSetBusy(busy) {
     panelBtns.forEach(b => {
@@ -1797,6 +1822,7 @@
       b.disabled = busy;
     });
     panelTaskBtns.forEach(b => { b.disabled = busy || b.dataset.unavailable === '1'; });
+    panelRefreshSigninBtn();
   }
   function panelSigninGroup(taskId) {
     const options = {openSigninVideo: true};
@@ -2185,6 +2211,8 @@
         '#' + PANEL_ID + ' .wfp-task-todo{background:linear-gradient(135deg,#3a86e0,#1d4f9e);' +
         'color:#dbeafe;opacity:1}' +
         '#' + PANEL_ID + ' .wfp-task-todo:disabled{opacity:1;background:linear-gradient(135deg,#3a86e0,#1d4f9e)}' +
+        // 今日已签到：按钮置灰但仍可辨识（opacity 稍高，文字明确）
+        '#' + PANEL_ID + ' button.wfp-btn-done:disabled{opacity:.55;cursor:not-allowed}' +
         '#' + PANEL_ID + ' .wfp-empty{padding:12px 8px;font-size:12px;color:#8fc7b0;text-align:center}' +
         '#' + PANEL_ID + ' .wfp-btnrow{display:flex;gap:6px;flex-wrap:wrap;margin:7px 0}' +
         '#' + PANEL_ID + ' .wfp-btnrow button{flex:1 1 auto}' +
@@ -2303,8 +2331,10 @@
         b.addEventListener('click', e => {
           e.preventDefault();
           e.stopPropagation();
-          if (item[0] === 'signin') panelSigninGroup();
-          else panelRun(item[0]);
+          if (item[0] === 'signin') {
+            if (state.todaySigned === true) { panelAppend('[面板] 今日已签到，无需重复签到'); return; }
+            panelSigninGroup();
+          } else panelRun(item[0]);
         });
         panelBtns.push(b);
         toolRow.appendChild(b);

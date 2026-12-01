@@ -173,7 +173,7 @@ public final class Entry extends XposedModule {
                     if (isWelfare(target)) {
                         fileLog("welfare page finished, inject in " + WELFARE_DELAY_MS + "ms");
                         // 福利中心是 CSR 页面，主容器与首屏数据都晚于 onPageFinished；
-                        // 等 4 秒再注入，避免面板挂在空白页或被路由重渲染清掉。
+                        // 等 2 秒再注入，避免面板挂在空白页或被路由重渲染清掉。
                         view.postDelayed(() -> inject(view, eval, url), WELFARE_DELAY_MS);
                     } else {
                         inject(view, eval, url, target);
@@ -789,8 +789,8 @@ public final class Entry extends XposedModule {
     private static final String FARM_PATH = "/apps/quark_baba_farm/routes/index";
     private static final String MANURE_PATH = "/apps/quark_baba_farm/routes/manure";
     private static final String WELFARE_PREFIX = "/apps/qk_rewards_center/";
-    // 福利中心注入延迟：等 CSR 首屏渲染完成
-    private static final long WELFARE_DELAY_MS = 4000L;
+    // 福利中心注入延迟：等 CSR 首屏渲染完成（0.1.185 起 4000ms -> 2000ms）
+    private static final long WELFARE_DELAY_MS = 2000L;
 
     private static boolean isWelfare(String value) {
         if (value == null) return false;

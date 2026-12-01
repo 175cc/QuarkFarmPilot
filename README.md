@@ -4,7 +4,9 @@
 
 ## 当前装机版本
 
-- `dev/QuarkFarmPilot-0.1.184.apk`（versionCode 184），SHA-256 `36a82318f66a400a95b4a09fd67963d707ac0f0cdac8703b8442d687157d71bd`，`dist/` 有同名副本并已进校验表。
+- `dev/QuarkFarmPilot-0.1.185.apk`（versionCode 185），SHA-256 `b527044f0a46a591434ce47de16505a95a1922a5f9606825659303374d8db01c`，`dist/` 有同名副本并已进校验表。
+- **0.1.185**：检测到今日已签到后「单独签到」按钮置灰显示「今日已签到」且不可点（服务端翻回未签到自动恢复）；福利中心注入延迟 `WELFARE_DELAY_MS` 4000ms → 2000ms；`welfare.js` 升到 `0.5.62`。
+- 0.1.184（保留）：单独签到改走任务列表的签到任务流程。SHA-256 `36a82318f66a400a95b4a09fd67963d707ac0f0cdac8703b8442d687157d71bd`。
 - **0.1.184**：单独签到按钮改走任务列表的签到任务流程（逐条 `runOneVideoTask`，与日常/小游戏一键同构）；签到视频仍只走原页观看；`panelRun` 补刷 `signin`；`welfare.js` 升到 `0.5.61`。
 - 0.1.183（保留）：1794628「体验千问」改走通用两段式，真机已确认 `complete→award` 双 OK、`coin_1088×1088` 到账。SHA-256 `efb2f6c14f424e9ce3499ca33f26ac4ee57bf4b12fad355adee4ad111abf59cf`。
 - **0.1.183 只改一处**：`welfare.js` 里 1794628「体验千问」的画像从 `awardOnly`（等手动「去完成」）改为通用两段式 `complete→award`（`autoCompleteFromIdle: true`，`publishId 9860 / value 1` 不变），与去百度/去携程同型。真机实测该任务不需要点「去完成」。

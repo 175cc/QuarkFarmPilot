@@ -10,8 +10,8 @@
 
 ## 版本
 
-- 当前 `0.1.184` / `versionCode 184`（单独签到改走任务行流程；`welfare.js` 版本 `0.5.61`）。
-- 0.1.180 基线（tag `baseline-0.1.180`）→ 0.1.181 服务端流水 → 0.1.182 移除施肥 → 0.1.183 修 1794628 画像 → 0.1.184 签到改任务行流程。
+- 当前 `0.1.185` / `versionCode 185`（签到完成置灰按钮；福利注入延迟 2s；`welfare.js` 版本 `0.5.62`）。
+- 0.1.180 基线（tag `baseline-0.1.180`）→ 0.1.181 服务端流水 → 0.1.182 移除施肥 → 0.1.183 修 1794628 画像 → 0.1.184 签到改任务行流程 → 0.1.185 签到完成置灰 + 注入延迟 2s。
 - 不要复用 0.1.170～0.1.174 的版本号，那条线已封存在 `archive/后续改动-0.1.170至0.1.174/`。
 
 ## 工具链与签名
@@ -29,7 +29,28 @@ sh build.sh                      # /sdcard 挂载为 noexec，必须用 sh 调�
 ```
 
 - 构建流程：`node --check` 三个脚本 → javac(Entry) → d8 → pack.py（含 AXML 与 assets）→ apksig v1+v2 签名并验签。
-- 产出：`QuarkFarmPilot-0.1.184.apk`。
+- 产出：`QuarkFarmPilot-0.1.185.apk`。
+
+## 0.1.185 改动：签到完成即置灰按钮 + 福利注入延迟 4s→2s
+
+两处独立改动：
+
+1. **「单独签到」按钮随签到状态置灰**（`welfare.js`）
+   - `state.todaySigned` 新增（`null` 未知 / `true` 已签 / `false` 未签），三处同步：
+     `runReadOnly` 的只读快照、`refreshTaskList` 的 `signinQuery` 结果、`runSignin` 提交或确认后。
+   - 新增 `panelSigninDisabled()` / `panelRefreshSigninBtn()`：`state.todaySigned === true` 时
+     按钮 `disabled = true`、文字变「今日已签到」、加 `wfp-btn-done` 类。
+   - `panelRenderStatus()` 末尾调用刷新，任何状态刷新都会带动按钮外观。
+   - 点击处理器再挡一层：已签到时只追加日志「今日已签到，无需重复签到」，不启动运行。
+   - CSS 补 `button.wfp-btn-done:disabled{opacity:.55;cursor:not-allowed}`（原有
+     `button:disabled{opacity:.38}` 会让文字太淡）。
+   - 只读判定，不发任何写请求；服务端翻回未签到后按钮自动恢复可点。
+
+2. **福利中心注入延迟 `WELFARE_DELAY_MS` 4000L → 2000L**（`Entry.java`）
+   - 仍保留延迟注入（CSR 首屏晚于 `onPageFinished`），只是从 4 秒缩到 2 秒。
+
+回归：`test-welfare-panel.cjs` 新增一组——已签到时按钮改名且 `disabled`、点击不启动运行、
+未签到经真实 `refreshTaskList` 后恢复可点；21/21 通过。
 
 ## 0.1.184 改动：单独签到改走任务列表的签到任务流程
 

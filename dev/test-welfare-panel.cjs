@@ -172,6 +172,32 @@ function setup(storage = new Map()) {
   }
   console.log('PASS signin: standalone, category and row use the same real-page entry; return refresh, not click, counts completion');
 
+  // 今日已签到：按钮显示「今日已签到」且不可点；未签到时恢复「单独签到」并可点。
+  {
+    const y = setup();
+    y.fixture.signed = true;
+    await y.click('刷新数据');
+    const doneBtn = y.panel.where(n => n.tag === 'button' && n.textContent === '今日已签到')[0];
+    assert.ok(doneBtn, 'signed state renames the button');
+    assert.equal(doneBtn.disabled, true, 'signed state disables the button');
+    assert.equal(y.button('单独签到'), undefined, 'the enabled label is gone');
+    const calls = y.fixture.groupCalls;
+    doneBtn.click();
+    assert.equal(y.fixture.groupCalls, calls, 'a disabled button cannot start a run');
+    assert.equal(y.fixture.unexpected, 0);
+
+    // 服务端翻回未签到：走真实刷新链路（refreshTaskList 会同步 state.todaySigned），按钮恢复可点。
+    y.fixture.signed = false;
+    await y.api.refreshTaskList();
+    y.api.state.report.snapshot.todaySigned = false;
+    await y.click('刷新数据');
+    const again = y.panel.where(n => n.tag === 'button' && n.textContent === '单独签到')[0];
+    assert.ok(again, 'unsigned state restores the original label');
+    assert.equal(again.disabled, false, 'unsigned state enables the button');
+    assert.equal(y.api.state.todaySigned, false, 'refresh keeps state.todaySigned in sync');
+  }
+  console.log('PASS signin button: 今日已签到时置灰且不可点，未签到恢复可点');
+
   for (const scenario of ['unchecked','already-done','declined','stopped','unconfirmed','ambiguous','absent','wrong-owner']) {
     const x=setup(); const original=x.original('观看签到视频',scenario==='wrong-owner'?81199:81103);
     const second = scenario==='ambiguous' ? x.original() : null;
