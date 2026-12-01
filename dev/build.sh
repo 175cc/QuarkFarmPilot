@@ -7,7 +7,7 @@ TOOL=$(cd .. && pwd)/archive/后续改动-0.1.170至0.1.174/构建
 LIBS="${LIBS:-$TOOL/pc-build/libs}"
 API="${XPOSED_API:-$LIBS/api-102.jar}"
 KEY="${SIGN_KEY:-$TOOL/pc-build/signing/quarkfarm.p12}"
-OUT="${OUT:-QuarkFarmPilot-0.1.183.apk}"
+OUT="${OUT:-QuarkFarmPilot-0.1.184.apk}"
 [ -f "$KEY" ] || { echo "缺少原签名 $KEY；不使用替代证书" >&2; exit 1; }
 [ -f "$LIBS/android.jar" ] || { echo "缺少 $LIBS/android.jar" >&2; exit 1; }
 T=$(mktemp -d)

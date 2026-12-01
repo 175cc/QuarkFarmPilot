@@ -10,8 +10,8 @@
 
 ## 版本
 
-- 当前 `0.1.183` / `versionCode 183`（1794628 改走通用两段式）。
-- 0.1.180 是基线（tag `baseline-0.1.180`）；0.1.181 接入服务端流水；0.1.182 移除施肥功能；0.1.183 修 1794628 画像。
+- 当前 `0.1.184` / `versionCode 184`（单独签到改走任务行流程；`welfare.js` 版本 `0.5.61`）。
+- 0.1.180 基线（tag `baseline-0.1.180`）→ 0.1.181 服务端流水 → 0.1.182 移除施肥 → 0.1.183 修 1794628 画像 → 0.1.184 签到改任务行流程。
 - 不要复用 0.1.170～0.1.174 的版本号，那条线已封存在 `archive/后续改动-0.1.170至0.1.174/`。
 
 ## 工具链与签名
@@ -29,7 +29,28 @@ sh build.sh                      # /sdcard 挂载为 noexec，必须用 sh 调�
 ```
 
 - 构建流程：`node --check` 三个脚本 → javac(Entry) → d8 → pack.py（含 AXML 与 assets）→ apksig v1+v2 签名并验签。
-- 产出：`QuarkFarmPilot-0.1.183.apk`。
+- 产出：`QuarkFarmPilot-0.1.184.apk`。
+
+## 0.1.184 改动：单独签到改走任务列表的签到任务流程
+
+原来「单独签到」按钮（顶部工具行 `[readonly 刷新数据][signin 单独签到]`）与「签到」分类「一键」
+虽然都调用 `panelSigninGroup()` → `run('signin')`，但 `runSigninCategoryTasks` 只
+`find` 一个待看签到视频，签到分类里的其它任务行根本没被走一遍，与日常/小游戏一键的行为不一致。
+
+改法：
+
+- `runSigninCategoryTasks` 改成与 `runDaily`/`runGames` 同构：`refreshTaskList({requireSignin:true})`
+  → `tasksInDisplayModule(selectedTaskRows(current), '签到')` → 逐条 `runOneVideoTask`，
+  带 `maxRoundsPerTask / gapMin / gapMax / requireSelected / openSigninVideo`。
+- `taskId` 语义保留：指定 id 时只跑那一行（任务行「触发」按钮仍精确命中）；不指定时跑全部待办行。
+- `runOneVideoTask` 的签到视频分支改为透传 `options.openSigninVideo`，
+  这样「单独签到」按钮能打开原页签到视频，批量一键不会误开。
+- `panelRun` 结束后的刷新名单补上 `'signin'`——原来漏了，点完单独签到任务列表不刷新。
+
+签到视频仍只走原页观看，不提交通用 complete/award（`runOneVideoTask` 提前 return）。
+
+回归：`test-task-selection.cjs` 新增——单点 `taskId` 只命中该行、不指定时走全部待办行、
+批量不自动开视频页而按钮透传 `openSigninVideo: true`、签到视频不发通用触发；21/21 通过。
 
 ## 0.1.183 改动：1794628「体验千问」不再等手动跳转
 

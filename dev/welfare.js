@@ -32,7 +32,7 @@
   if (window !== window.top) return 'WFP_SKIP_FRAME';
   if (!isWelfare()) return 'WFP_SKIP';
 
-  const VERSION = '0.5.60';
+  const VERSION = '0.5.61';
   const CORAL_HOST = 'https://coral2.quark.cn';
   const BAXIA_HOST = 'https://coral3.quark.cn';
   const API = '/quark/welfare/v5';
@@ -944,14 +944,33 @@
     log(note);
     return record(report, 'signin-video', {ok: true, code: 'AWAITING_VIEW'}, note);
   }
+  // 「签到」分类任务：与日常/小游戏一键同构，逐条走任务行流程（runOneVideoTask），
+  // 不再只挑一个签到视频。签到视频仍走原页观看，不提交观看结果。
   async function runSigninCategoryTasks(report, options = {}) {
     const current = await refreshTaskList({requireSignin: true});
     if (state.stop) return;
     if (!current) return record(report, 'signin-category', {ok: false, code: 'STATUS_UNKNOWN'}, '未取得新的签到任务状态');
-    const task = tasksInDisplayModule(current, '签到').find(t => pendingSigninVideo(t) &&
-      (options.taskId == null || Number(options.taskId) === t.id));
-    if (!task) return record(report, 'signin-category', {ok: true, code: 'NONE'}, '没有已勾选的待看签到视频');
-    return offerSigninVideo(report, task, options.openSigninVideo === true);
+    const onlyId = options.taskId == null ? null : Number(options.taskId);
+    const list = tasksInDisplayModule(selectedTaskRows(current), '签到').filter(t =>
+      (onlyId === null || Number(t.id) === onlyId) &&
+      (onlyId !== null || (!taskIsDone(t) && effectiveDone(t) < effectiveCap(t, taskProfile(t)))));
+    if (!list.length) return record(report, 'signin-category', {ok: true, code: 'NONE'}, '签到分类没有待办任务');
+    log('签到分类：' + list.length + ' 条待提交 → ' +
+      list.map(t => t.id + '（' + brief(t.name) + '）').join('、'));
+    for (let i = 0; i < list.length; i++) {
+      if (state.stop) break;
+      const t = list[i];
+      if (!taskSelected(t)) continue;
+      const cap = effectiveCap(t, taskProfile(t));
+      log('签到 ' + (i + 1) + '/' + list.length + '：' + t.id + ' ' + brief(t.name));
+      await runOneVideoTask(t, report, {
+        maxRoundsPerTask: Math.max(1, cap - effectiveDone(t)),
+        gapMin: options.gapMin,
+        gapMax: options.gapMax,
+        requireSelected: true,
+        openSigninVideo: options.openSigninVideo === true
+      });
+    }
   }
   // 「签到」分类是唯一业务入口：快捷按钮与全自动不再分别编排日签和分类任务。
   async function runSigninGroup(report, id, options = {}, beforeVideo) {
@@ -1142,7 +1161,8 @@
     const hold = reason => holdAutoTask(report, task, options, reason);
     const noReceipt = items => !items.some(positiveReceipt) && hold('奖励未确认');
     // 签到视频在原页观看，不从通用任务通道提交观看结果。
-    if (isSigninVideo(task)) return pendingSigninVideo(task) ? offerSigninVideo(report, task, false) : undefined;
+    if (isSigninVideo(task))
+      return pendingSigninVideo(task) ? offerSigninVideo(report, task, options.openSigninVideo === true) : undefined;
     const profile = taskProfile(task);
     // 砸金蛋：走 vault 专用链路（补槽位视频任务 + 摇一次）
     if (profile && profile.vault) {
@@ -1792,7 +1812,7 @@
     } finally {
       panelSetBusy(false);
       if (mode === 'task' || mode === 'taskLoop' || mode === 'games' || mode === 'daily' ||
-          mode === 'full' || mode === 'videos') {
+          mode === 'signin' || mode === 'full' || mode === 'videos') {
         await refreshTaskList();
         panelRenderModules();
       }

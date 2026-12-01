@@ -89,6 +89,19 @@ function welfareRuntime() {
       try { await runSignin({steps: [], rewards: []}, {}); return videoRuns; }
       finally { signinQuery = oldQuery; ledgerMark = oldMark; runOneVideoTask = oldRunner; }
     },
+    // 「单独签到」与「签到」分类共用 runSigninCategoryTasks：
+    // 这里注入任务列表并截获 runOneVideoTask，用来验证它按任务行走。
+    async runSigninCategory(list, report, options) {
+      const oldRefresh = refreshTaskList, oldRunner = runOneVideoTask, calls = [];
+      state.taskList = list; state.taskListReady = true;
+      refreshTaskList = async () => list;
+      runOneVideoTask = async (t, _r, opts) => { calls.push({id: t.id, opts: opts || {}}); };
+      try {
+        await runSigninCategoryTasks(report || {steps: [], rewards: []}, options || {});
+        return calls;
+      } finally { refreshTaskList = oldRefresh; runOneVideoTask = oldRunner; }
+    },
+    async runTaskOf(task) { return this.runTask(task); },
     async runSignCategory(list) {
       const oldRefresh = refreshTaskList, oldOffer = offerSigninVideo, calls = [];
       state.taskList = list; refreshTaskList = async () => list;
@@ -180,6 +193,35 @@ async function welfareTests() {
   api.setTaskSelected(signA, false); api.setTaskSelected(signB, true);
   assert.deepEqual(Array.from(await api.runSignCategory([signA, signB])), [9902],
     'the sign category offers only a checked, pending video from the original page');
+
+  // 「单独签到」按钮与「签到」分类一键共用同一套任务行流程：
+  // 指定 taskId 时也走 runOneVideoTask，不再只挑一个待看视频。
+  const signTask = {id: 9101, name: '签到领金币', event: 'quark_click_event', module: '签到',
+    sourceModule: '签到', state: 0, progress: 0, target: 1, dayTimes: {progress: 0, target: 1},
+    raw: {id: 9101, event: 'quark_click_event', taskType: 'everyday', state: 0, progress: 0,
+      target: 1, publishId: 10747, dayTimes: {progress: 0, target: 1},
+      rewardItems: [{mark: 'coin_9', amount: 90}]}};
+  const signVideo = {id: 9102, name: '签到看视频', event: 'quark_motivational_video', module: '签到',
+    sourceModule: '签到', state: 0, progress: 0, target: 1, dayTimes: {progress: 0, target: 1},
+    raw: {id: 9102, event: 'quark_motivational_video', taskType: 'everyday', state: 0,
+      progress: 0, target: 1, dayTimes: {progress: 0, target: 1}}};
+  const one = await api.runSigninCategory([signTask, signVideo], {steps: [], rewards: []}, {taskId: 9101});
+  assert.deepEqual(Array.from(one, x => x.id), [9101],
+    'single check-in entry targets exactly the requested task row');
+  const all = await api.runSigninCategory([signTask, signVideo], {steps: [], rewards: []}, {});
+  assert.deepEqual(Array.from(all, x => x.id), [9101, 9102],
+    'check-in category walks every pending task row, video included');
+  assert.equal(all[1].opts.openSigninVideo, false,
+    'batch does not auto-open the original sign-in video page');
+  const single = await api.runSigninCategory([signTask, signVideo], {steps: [], rewards: []},
+    {taskId: 9101, openSigninVideo: true});
+  assert.equal(single[0].opts.openSigninVideo, true,
+    'the sign-in button forwards openSigninVideo to the task row');
+
+  // 签到视频仍只走原页观看，不能被当成通用任务提交观看结果。
+  const videoCalls = await api.runTask(signVideo);
+  assert.deepEqual(Array.from(videoCalls, x => x.type), [],
+    'sign-in video must not submit generic complete/award');
 
   if (process.argv.includes('--welfare-ui-only')) {
     console.log('PASS: welfare checkbox persistence, displayed groups and sign selection');
