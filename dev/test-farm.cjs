@@ -107,8 +107,8 @@ function setup(withSign = false, opts = {}) {
       document.body = new Element(); observerCallback([]);
       const [css, toggle, panel] = document.body.children[0].shadow.children;
       assert.match(css.textContent, /\.tasks\{max-height:[^;]+;overflow-y:auto/);
-      return {css, toggle, panel, stats: panel.children[0], sign: panel.children[3].children[0], list: panel.children[8],
-        diagBtn: panel.children[10], diag: panel.children[11]};
+      return {css, toggle, panel, stats: panel.children[0], sign: panel.children[3].children[0], list: panel.children[6],
+        diagBtn: panel.children[8], diag: panel.children[9]};
     },
     xhr(payload, opts = {}) {
       const {url = taskUrl, responseURL = url, status = 200, responseType = 'text'} = opts;
@@ -156,7 +156,7 @@ const trustedClick = sign => sign.dispatchTrusted('click');
   assert.equal(list.children[0].children[1].children[0].textContent, '<img src=x onerror=alert(1)>');
   assert.equal(list.children[0].children[1].children[1].textContent, '进度 0/3 · state=2 · needReceive=false');
   assert.doesNotMatch(list.textContent, /可领|待领奖|do-not-retain|secret|not-used/);
-  assert.match(panel.children[9].textContent, /state=2 不代表待领奖/);
+  assert.match(panel.children[7].textContent, /state=2 不代表待领奖/);
   assert.match(status(stats), /签到：未读到/);
   console.log('PASS: task list and initial 未读到 display');
 

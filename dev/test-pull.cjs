@@ -47,10 +47,10 @@ function build({multiGift = null} = {}) {
   const t = build();
   assert.equal(t.ui.list.textContent, '打开原页面做任务后读取', '初始为空');
   assert.equal(t.gets.length, 0, '未打开面板前不应主动发请求');
-  assert.match(t.ui.panel.children[15].children[0].textContent, /一键全部协议/, '一键按钮区在上');
-  assert.match(t.ui.panel.children[16].textContent, /一键未开始/, '一键结果紧跟按钮');
-  assert.match(t.ui.panel.children[18].children[0].textContent, /自动做广告/, '自动广告按钮区在下');
-  assert.match(t.ui.panel.children[19].textContent, /自动未开始/, '自动广告结果紧跟按钮');
+  assert.match(t.ui.panel.children[13].children[0].textContent, /一键全部协议/, '一键按钮区在上');
+  assert.match(t.ui.panel.children[14].textContent, /一键未开始/, '一键结果紧跟按钮');
+  assert.match(t.ui.panel.children[16].children[0].textContent, /自动做广告/, '自动广告按钮区在下');
+  assert.match(t.ui.panel.children[17].textContent, /自动未开始/, '自动广告结果紧跟按钮');
 
   t.ui.toggle.dispatchTrusted('click'); await flush();
   assert.ok(t.gets.includes('/task/queryTaskList') && t.gets.includes('/home'), '打开面板即主动补拉');

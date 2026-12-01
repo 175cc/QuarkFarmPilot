@@ -63,9 +63,9 @@ function build(initial = ad, options = {}) {
     return {ok:true,status:200,url:options.redirect?'https://example.invalid/task/queryTaskList':url,
       json:async()=>payload};
   });
-  const list = ui.panel.children[13], result = ui.panel.children[14];
-  const autoBtn = ui.panel.children[18]?.children[0], autoStopBtn = ui.panel.children[18]?.children[1];
-  const autoResult = ui.panel.children[19];
+  const list = ui.panel.children[11], result = ui.panel.children[12];
+  const autoBtn = ui.panel.children[16]?.children[0], autoStopBtn = ui.panel.children[16]?.children[1];
+  const autoResult = ui.panel.children[17];
   return {page,ui,calls,options,list,result,autoBtn,autoStopBtn,autoResult,
     button:()=>list.children[0]?.children[2],
     posts:()=>calls.filter(c=>c.params.method==='POST')};

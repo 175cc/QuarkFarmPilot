@@ -77,9 +77,6 @@ function build(options = {}) {
     page, ui, calls, signTexts, giftLog,
     giftBtn: ui.panel.children[3].children[1],
     giftResult: ui.panel.children[4],
-    waterBtn: ui.panel.children[5].children[1],
-    waterInput: ui.panel.children[5].children[0],
-    waterResult: ui.panel.children[6],
     giftCalls: () => calls.filter(c => c.path === '/task/drawCustomTaskAward'),
     waterCalls: () => calls.filter(c => c.path === '/watering'),
   };
@@ -112,17 +109,11 @@ async function drive(t, rounds = 20) {
   assert.equal(risky.giftCalls().length, 1);
   assert.match(risky.giftResult.textContent, /领取失败：服务端拒绝：RISK_REJECT/);
 
-  // 4. 施肥不再自动领礼包（自动领取已移除，只保留手动按钮）。
-  const water = build({giftPlan: [200]});
-  water.waterInput.value = '2';
-  trustedClick(water.waterBtn); await flush(); await drive(water, 30);
-  assert.equal(water.waterCalls().length, 2);
-  assert.equal(water.giftCalls().length, 0, '施肥结束后不应自动调用领礼包');
-  assert.match(water.waterResult.textContent, /完成：施肥 2 次/);
+
 
   console.log('PASS: 字段顺序 kps/appId/requestId/taskType/salt/sign，taskType=MULTI_OPEN_GIFT');
   console.log('PASS: 首选签名顺序被拒后自动换序并记住，探测所得奖励计入统计');
   console.log('PASS: 记住顺序后只发一次请求；无奖励时明确提示且不空转');
-  console.log('PASS: 非 SIGN 拒绝立即停止；施肥不再自动领取礼包');
+  console.log('PASS: 非 SIGN 拒绝立即停止，不自动领取礼包');
   console.log('PASS: 礼包套件全部 fixture，零真实网络请求');
 })().catch(error => {console.error(error); process.exitCode = 1;});

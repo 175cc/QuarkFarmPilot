@@ -101,8 +101,8 @@
   const amountTomorrow = g => num(g?.pointAmount);
   const state = { balance: num(account?.happyPoint), cost: num(account?.wateringCost),
     progress: percent(stage), tomorrow: amountTomorrow(gift), giftCount: num(gift?.completeTimes),
-    todayWatered: null, taskReward: null, lastCost: null,
-    giftReady: null, giftTimes: null, giftNeed: null, giftRound: null, waterLeft: null, waterLeftEstimated: false,
+    taskReward: null,
+    giftReady: null, giftTimes: null, giftNeed: null, giftRound: null,
     signPulled: null, tmrReceived: null, tmrAmount: null, tmrReceivedDay: null,
     todayGain: null, todayGainKey: null,
     manureToday: null, manureAt: null, manureCount: null, manureItems: null, manureWatered: null };
@@ -398,9 +398,6 @@
     if (g) giftNeedsRefresh = false;
     state.balance = num(a?.happyPoint) ?? state.balance;
     state.cost = num(a?.wateringCost) ?? state.cost;
-    const left = num(a?.wateringLeftTimes);
-    if (left !== null) { state.waterLeft = left; state.waterLeftEstimated = false; }
-    if (waterQuotaExhausted()) { state.waterLeft = 0; state.waterLeftEstimated = false; }
     const tg = h?.activityData?.tomorrowGift;
     readTomorrowGiftClaim(tg, true);
     state.tmrAmount = num(tg?.pointAmount) ?? state.tmrAmount;
@@ -438,7 +435,6 @@
   let allBtn, allStopBtn, allResult;
   let giftBtn, giftResult, tmrBtn;
   let pilotBtn, pilotStopBtn, pilotResult, keepOnBtn, entryModeBtn;
-  let waterInput, waterBtn, waterStopBtn, waterResult;
   let tasks = [], drawnTasks;
   const TASK_SELECTION_KEY = 'qfp_task_selection_v1';
   let taskSelection = (() => {
@@ -775,7 +771,6 @@
     drawAll();
     drawGift();
     drawPilot();
-    waterDraw();
     const labels = {unread: '未读到', available: '可领取', pending: '已触发，等待回查',
       confirmed: '已确认签到', unknown: '结果未知', failed: '失败'};
     // 0.1.68 精简状态区：去掉签到说明副行（仅异常时显示）、单次成本、生长进度、
@@ -796,15 +791,8 @@
         (state.giftReady ? '可领取' : '未达标') +
         (state.giftTimes !== null && state.giftNeed !== null ? ' ' + state.giftTimes + '/' + state.giftNeed : '') +
         (state.giftRound === null ? '' : ' · 第' + state.giftRound + '轮')) +
-      '\n今日施肥次数：' + (state.manureWatered !== null
-        ? state.manureWatered + ' 次（服务端流水，跨平台合计）'
-        : state.todayWatered !== null ? state.todayWatered + ' 次（服务端）' : '未取得服务端计数') +
-      (state.waterLeft === null ? '' : '\n本平台剩余：' + state.waterLeft + ' 次' +
-        (state.waterLeftEstimated ? '（估算待回查）' : '')) +
-      '　多平台合计上限 ' + WATER_DAILY_CAP + ' 次' +
       (signProtoReward ? '\n' + signProtoReward : '') +
       (state.taskReward === null ? '' : '\n任务领奖：+' + state.taskReward) +
-      (state.lastCost === null ? '' : '\n最近施肥扣除：−' + state.lastCost) +
       (note ? '\n' + note : '');
     text.textContent += '\n协议参数：kps ' + (cred.kps ? '已获取' : '未获取') +
       ' · appId ' + (cred.appId ? '已获取' : '未获取') +
@@ -862,14 +850,6 @@
       if (text) draw();
       return;
     }
-    if (path === '/watering' && x?.success === false && WATER_TIME_LIMIT_RE.test(protocolCode(x))) {
-      const message = waterServerMessage(x);
-      confirmWaterExhausted({...cred},message);
-      waterStop = true;
-      waterNote('停止：今日施肥次数已用完；WateringTimeLimitError' + (message ? '：' + message : ''));
-      if (text) draw();
-      return;
-    }
     if (!ok || !x.data) return;
     const d = x.data;
     if (path === TASK_PATH) {
@@ -896,13 +876,13 @@
     }
     if (path === '/home') applyHome(d);
     if (path === '/watering') {
+      // 只读镜像：页面自己施肥后同步余额与进度；本模块不再发起任何施肥请求。
       state.balance = num(d.leftHappyPoint) ?? state.balance;
-      state.lastCost = num(d.currentCost);
       state.progress = percent(d.currentStage) ?? state.progress;
-      state.todayWatered = num(d.statistics?.dailyAppWateringCount) ?? state.todayWatered;
       state.giftCount = null; state.tomorrow = null; giftNeedsRefresh = true;
       if (d.homeDataAfterWater) applyHome(d.homeDataAfterWater);
-      // Gift progress is not daily watering count. Await the page's next home refresh.
+      if (text) draw();
+      return;
     }
     if (path === '/task/drawCustomTaskAward') {
       state.taskReward = num(d.pointAmount);
@@ -1243,7 +1223,6 @@
   function runAuto(token) { return withBusiness('auto', token, runAutoBody); }
   function runAll(kind, token) { return withBusiness('all', token, ctx => runAllBody(kind, ctx)); }
   function runGift(token) { return withBusiness('gift', token, runGiftBody); }
-  function runWatering(token) { return withBusiness('water', token, runWateringBody); }
   function claimTomorrowGift(c, token) {
     return withBusiness('tomorrow', token, ctx => claimTomorrowGiftBody(c, ctx), 0);
   }
@@ -1515,96 +1494,6 @@
   }
 
   // 0.1.12 全自动：广告/视频 complete + 已通关任务 award 兜底，串行提交，随机 8–20 秒间隔，任何失败立即停止。
-  // 连续施肥：waterTimes 由页面协议决定，这里一次请求只发 1 次，便于逐次确认。
-  // 0.1.67：手动连续施肥的输入上限对齐跨平台每日 200 次；单次请求仍只施 1 次。
-  const WATER_MAX = 200, WATER_GAP_MIN = 1200, WATER_GAP_MAX = 2400;
-  // 服务端施肥上限是跨平台合计（夸克/淘宝/UC…），每日 200 次；被拒多半是撞到它。
-  const WATER_DAILY_CAP = 200;
-  // 服务端施肥错误码来自站点 bundle（15.bf1977.js）的枚举原文：
-  // WateringTimeLimitError=今日次数用完、WateringTimeOverError=请求量超过剩余、
-  // UserFuqiNotEnoughError=肥料不足、UserHasNoSeedError/NoSuchSeedError=无种子、
-  // TIMEOUT/FLOW_CONTROL/FAIL_SYS_TRAFFIC_LIMIT=网络或限流（不是触顶）。
-  // 0.1.71: captured HTTP200 + success:false + WateringTimeLimitError + msg (no data).
-  const WATER_TIME_LIMIT_RE = /^WateringTimeLimitError$/;
-  const WATER_TIME_OVER_RE = /WateringTimeOverError/;
-  const WATER_RETRY_RE = /TIMEOUT|FLOW_CONTROL|FAIL_SYS_TRAFFIC_LIMIT/i;
-  const WATER_CAP_RE = /LIMIT|EXCEED|QUOTA|DAILY_MAX|WATER_MAX|UPPER|上限|次数已达|已达上限|超过限制/i;
-  // A confirmed exhaustion is account/day-bound, so a late cached /home cannot resurrect quota.
-  const WATER_EXHAUSTED_KEY = 'qfp_water_exhausted_v1';
-  let waterExhaustedMemory = null;
-  function waterServerMessage(result) {
-    for (const key of ['msg', 'message']) {
-      const value = result?.[key];
-      if (typeof value === 'string' && value.trim()) return value.trim().replace(/\s+/g,' ').slice(0,200);
-    }
-    return '';
-  }
-  function waterQuotaOwner(c = cred) {
-    if (c?.nativeUid) return 'uid:' + c.nativeUid;
-    return nativeVerified && c?.kps ? 'kps#:' + fingerprint(c.kps) : null;
-  }
-  function waterQuotaRead() {
-    const empty = {day: localDay(), owners: {}};
-    try {
-      const raw = typeof localStorage === 'undefined' ? waterExhaustedMemory :
-        JSON.parse(localStorage.getItem(WATER_EXHAUSTED_KEY) || 'null') || waterExhaustedMemory;
-      if (!raw || raw.day !== localDay() || !raw.owners || typeof raw.owners !== 'object' || Array.isArray(raw.owners)) return empty;
-      return raw;
-    } catch (_) {
-      return waterExhaustedMemory?.day === localDay() ? waterExhaustedMemory : empty;
-    }
-  }
-  function waterQuotaExhausted(c = cred) {
-    const owner = waterQuotaOwner(c);
-    return !!owner && waterQuotaRead().owners[owner]?.code === 'WateringTimeLimitError';
-  }
-  function waterExhaustedMessage(c = cred) {
-    const record = waterQuotaRead().owners[waterQuotaOwner(c)];
-    return record?.msg || '服务端已确认今日施肥次数用完，明天再来';
-  }
-  function confirmWaterExhausted(c, message) {
-    if (!sameCredential(c)) return;
-    state.waterLeft = 0; state.waterLeftEstimated = false;
-    const owner = waterQuotaOwner(c);
-    if (!owner) return;
-    const quota = waterQuotaRead();
-    quota.owners[owner] = {code:'WateringTimeLimitError', msg:message || '服务端已确认今日施肥次数用完，明天再来'};
-    // Bounded local business state only; no kps/cookie/headers are persisted.
-    const owners = Object.keys(quota.owners);
-    while (owners.length > 32) { const old = owners.shift(); if (old !== owner) delete quota.owners[old]; }
-    waterExhaustedMemory = quota;
-    try { if (typeof localStorage !== 'undefined') localStorage.setItem(WATER_EXHAUSTED_KEY,JSON.stringify(quota)); } catch (_) {}
-  }
-  let waterBusy = false, waterStop = false, waterTimer = null, waterResolve = null;
-  // 0.1.54：一次性打印 /watering 响应的字段形状，用来确认服务端是否下发剩余次数/统计。
-  let waterShapeLogged = false;
-  // 0.1.55：JS 桥日志不可靠时，把响应形状直接拼进面板文本，可从无障碍节点读。
-  let waterShapeText = '';
-  function waterNote(message) {
-    jsLog('[water] ' + message);
-    if (waterResult) waterResult.textContent = String(message).slice(0, 600);
-  }
-  function waterGapMs() {
-    return WATER_GAP_MIN + Math.floor(Math.random() * (WATER_GAP_MAX - WATER_GAP_MIN + 1));
-  }
-  function waterSleep(ms, token) { return businessSleep(ms, token); }
-  function waterDraw() {
-    if (!waterBtn) return;
-    waterBtn.disabled = sharedWriteBusy();
-    waterStopBtn.disabled = !waterBusy;
-    waterBtn.textContent = waterBusy ? '施肥中…' : '连续施肥';
-  }
-  async function miniwuaHeaders(ut, token) {
-    const step = await businessAwait(invokeBridge('security.miniwua', {text: ut, api: 'watering'},
-      v => !!(v && v.output && (v.output['x-umt'] || v.output['x-mini-wua']))), token);
-    if (!step.ok) throw protocolFailure('miniwua 失败：' + (step.error || '未知'));
-    const out = (step.value && step.value.output) || {};
-    const headers = {};
-    if (out['x-umt']) headers['x-umt'] = out['x-umt'];
-    if (out['x-mini-wua']) headers['x-mini-wua'] = out['x-mini-wua'];
-    if (!Object.keys(headers).length) throw protocolFailure('miniwua 未返回请求头');
-    return headers;
-  }
 
   // ===== 施肥礼包：POST /task/drawCustomTaskAward（taskType=MULTI_OPEN_GIFT）=====
   // 抓到的一次真实样本：body {kps,appId,requestId,taskType,salt,sign}，
@@ -1763,7 +1652,7 @@
     } finally { giftBusy = false; drawGift(); if (text) draw(); }
   }
 
-  // ===== 全自动：签到 → 协议任务 → 施肥（含礼包），多轮循环，只需保持页面在前台 =====
+  // ===== 全自动：签到 → 协议任务（含礼包），多轮循环，只需保持页面在前台 =====
   const PILOT_ROUNDS = 3;
   const PILOT_GAP_MIN = 60000, PILOT_GAP_MAX = 80000;
   const PILOT_HEARTBEAT_MS = 15000;
@@ -1948,7 +1837,6 @@
     }
     try { if (token && businessStages.auto === token) stopAuto(); } catch (_) {}
     try { if (token && businessStages.all === token) stopAll(); } catch (_) {}
-    try { if (token && businessStages.water === token) stopWatering(); } catch (_) {}
     pilotNote('正在停止全自动…当前步骤结束后不再继续。');
     if (pilotTimer !== null) { clearTimeout(pilotTimer); pilotTimer = null; }
     if (pilotTimerResolve) { const resume = pilotTimerResolve; pilotTimerResolve = null; resume(); }
@@ -2228,137 +2116,6 @@
     }
   }
 
-  async function runWateringBody(token) {
-    cancelEntryPilot();
-    let c;
-    try { c = await businessCredentials('water', token); }
-    catch (e) { businessFault(token, e); waterNote(e.qfpMessage); return; }
-    if (!protocolContext(c)) { waterNote('页面、账号参数或原生桥未就绪；未开始。'); return; }
-    if (waterQuotaExhausted(c)) {
-      state.waterLeft = 0; state.waterLeftEstimated = false;
-      waterNote('停止：' + waterExhaustedMessage(c) + '；WateringTimeLimitError（当前账号今日剩余 0 次，未提交）');
-      if (text) draw();
-      return;
-    }
-    let want = parseInt(waterInput.value, 10);
-    if (!Number.isFinite(want)) want = 1;
-    want = Math.max(1, Math.min(WATER_MAX, want));
-    waterInput.value = String(want);
-    waterBusy = true; waterStop = false;
-    let done = 0, spent = 0;
-    waterDraw();
-    try {
-      const home = await businessAwait(protocolRequest('/home', c, null, null, token), token);
-      businessCheck(token, c);
-      if (!protocolOK(home)) throw protocolFailure('前置查询失败；未开始');
-      accept('/home', home, c);
-      const acc = home.data.gameInfo && home.data.gameInfo.accountInfo;
-      const balance = num(acc && acc.happyPoint);
-      const cost = num(acc && acc.wateringCost) || 600;
-      if (balance === null) throw protocolFailure('读不到余额；未开始');
-      const affordable = Math.floor(balance / cost);
-      const left = num(acc && acc.wateringLeftTimes);
-      if (left === 0) {
-        state.waterLeft = 0;
-        throw protocolFailure('账号今日剩余施肥次数为 0；不再提交（可能触多平台合计上限 ' + WATER_DAILY_CAP + '，也可能是该账号未种树或刚切号）');
-      }
-      const byLeft = left === null ? Infinity : left;
-      const target = Math.min(want, affordable, byLeft);
-      if (target <= 0) throw protocolFailure('肥料不足（余额 ' + balance + '，单次 ' + cost + '）');
-      waterNote('计划 ' + target + ' 次（余额 ' + balance + '，单次 ' + cost + '，可用 ' + affordable + ' 次' +
-        (left === null ? '' : '，今日剩余 ' + left + ' 次／已用 ' + Math.max(0, WATER_DAILY_CAP - left) + '（多平台合计上限 ' + WATER_DAILY_CAP + '）') + '）');
-      for (let i = 0; i < target; i++) {
-        if (waterStop) break;
-        if (!protocolContext(c)) throw protocolFailure('页面或账号已变化；停止');
-        const utStep = await businessAwait(invokeBridge('biz.ucparams', {params: 'ut'}, v => readUt(v) !== null), token);
-        const rawUt = utStep.ok ? readUt(utStep.value) : null;
-        if (!rawUt) throw protocolFailure('原生桥未取得 ut；停止');
-        const extra = await miniwuaHeaders(decodeUt(rawUt), token);
-        if (waterStop || waterQuotaExhausted(c)) { waterStop = true; break; }
-        const body = {appId: c.appId, kps: c.kps, requestId: protocolUuid(), waterTimes: 1};
-        const result = await protocolRequest('/watering', c, body, extra, token);
-        if (!sameCredential(c)) throw protocolFailure('账号凭证已变化；不应用旧账号结果');
-        if (!protocolOK(result)) {
-          const code = protocolCode(result);
-          const message = waterServerMessage(result);
-          const dk = o => o && typeof o === 'object' ? Object.keys(o).slice(0, 30).join(',') : '';
-          waterShapeText = 'code=' + code + ' | message=' + message.slice(0, 200) +
-            ' | dataKeys=' + dk(result && result.data);
-          jsLog('[water] fail ' + waterShapeText);
-          if (WATER_RETRY_RE.test(code)) {
-            throw protocolFailure('服务端限流或超时（' + code + '），本次不计入触顶；稍后重试');
-          }
-          if (WATER_TIME_LIMIT_RE.test(code)) {
-            confirmWaterExhausted(c,message);
-            throw protocolFailure('今日施肥次数已用完，停止；' + code + (message ? '：' + message : ''));
-          }
-          if (WATER_TIME_OVER_RE.test(code) || WATER_CAP_RE.test(code) || WATER_CAP_RE.test(message)) {
-            state.waterLeft = 0; state.waterLeftEstimated = false;
-            const head = WATER_TIME_OVER_RE.test(code)
-              ? '今日剩余可施肥次数不足（本次请求超过剩余），视同触顶'
-              : '今日施肥已达多平台合计上限 ' + WATER_DAILY_CAP + ' 次';
-            throw protocolFailure(head + '，停止；' + code);
-          }
-          throw mutationFailure(result);
-        }
-        const d = result.data || {};
-        if (!waterShapeLogged) {
-          waterShapeLogged = true;
-          const kk = o => o && typeof o === 'object' ? Object.keys(o).slice(0, 30).join(',') : '';
-          waterShapeText = 'data=' + kk(d) + ' | statistics=' + kk(d.statistics) +
-            ' | dailyAppWateringCount=' + JSON.stringify(d.statistics && d.statistics.dailyAppWateringCount) +
-            ' | leftHappyPoint=' + JSON.stringify(d.leftHappyPoint) +
-            ' | currentCost=' + JSON.stringify(d.currentCost);
-          jsLog('[water] shape ' + waterShapeText);
-        }
-        state.balance = num(d.leftHappyPoint) !== null ? num(d.leftHappyPoint) : state.balance;
-        state.lastCost = num(d.currentCost);
-        state.progress = percent(d.currentStage) || state.progress;
-        state.todayWatered = num(d.statistics && d.statistics.dailyAppWateringCount) !== null
-          ? num(d.statistics.dailyAppWateringCount) : state.todayWatered;
-        done += 1;
-        if (state.waterLeft !== null) {
-          state.waterLeft = Math.max(0, state.waterLeft - 1);
-          state.waterLeftEstimated = true;
-        }
-        spent += num(d.currentCost) || cost;
-        waterNote('已施肥 ' + done + '/' + target + ' · 余额 ' + (state.balance === null ? '—' : state.balance) +
-          ' · 进度 ' + (state.progress || '—'));
-        if (text) draw();
-        if (businessCancelled(token)) { waterStop = true; break; }
-        businessCheck(token, c);
-        if (i < target - 1 && !waterStop) await waterSleep(waterGapMs(), token);
-      }
-      waterNote((waterStop ? '已停止' : '完成') + '：施肥 ' + done + ' 次，共消耗 ' + spent +
-        (state.balance === null ? '' : '，余额 ' + state.balance) +
-        (waterShapeText ? '\n[shape] ' + waterShapeText : ''));
-    } catch (error) {
-      businessFault(token, error);
-      waterNote('停止：' + (error && error.qfpMessage ? error.qfpMessage : '网络或桥异常') +
-        '（已施肥 ' + done + ' 次，消耗 ' + spent + '）' +
-        (waterShapeText ? '\n[shape] ' + waterShapeText : ''));
-    } finally {
-      // Only GET; cannot cause another watering or silently retry a rejected POST.
-      if (sameCredential(c) && isFarm() && !document.hidden) {
-        try {
-          const after = await protocolRequest('/home', c, null, null, token);
-          if (protocolOK(after) && sameCredential(c)) accept('/home', after, c);
-        } catch (_) { /* Keep the visibly-labelled estimate until the next successful home refresh. */ }
-      }
-      waterBusy = false; waterStop = false;
-      if (waterTimer !== null) { clearTimeout(waterTimer); waterTimer = null; }
-      waterResolve = null;
-      waterDraw();
-      if (text) draw();
-    }
-  }
-  function stopWatering() {
-    cancelBusiness(businessStages.water);
-    waterStop = true;
-    if (waterTimer !== null) { clearTimeout(waterTimer); waterTimer = null; }
-    if (waterResolve) { const resume = waterResolve; waterResolve = null; resume(); }
-    waterNote('正在停止…当前请求结束后不再继续。');
-  }
 
   const AUTO_MIN_MS = 6000, AUTO_MAX_MS = 12000, AUTO_HARD_CAP = 30;
   let autoBusy = false, autoStopRequested = false, autoTimer = null, autoTimerResolve = null, autoSubmitted = 0;
@@ -2694,7 +2451,6 @@
   function writeKind(path, body) {
     if (path === SIGN_TRIGGER_PATH) return 'sign';
     if (path === GIFT_PATH) return body.taskType === 'TOMORROW_GIFT' ? 'tomorrow' : 'gift';
-    if (path === '/watering') return 'watering';
     if (path !== PROTOCOL_PATH) throw protocolFailure('未知写入口；未取得业务台账，不提交');
     return null;
   }
@@ -3013,16 +2769,6 @@
     applyKeep(!keepOn);
   });
   backRow.append(backBtn);
-  const waterRow = document.createElement('div'); waterRow.className = 'btn-row';
-  waterInput = document.createElement('input');
-  waterInput.type = 'number'; waterInput.min = '1'; waterInput.max = '200'; waterInput.value = '200';
-  waterInput.style.cssText = 'width:56px;margin-right:6px';
-  waterBtn = document.createElement('button'); waterBtn.textContent = '连续施肥';
-  waterStopBtn = document.createElement('button'); waterStopBtn.textContent = '停止施肥';
-  waterStopBtn.disabled = true;
-  waterRow.append(waterInput, waterBtn, waterStopBtn);
-  waterResult = document.createElement('pre');
-  waterResult.textContent = '填次数后点连续施肥；每次请求只施 1 次，逐次校验。';
   const allRow = document.createElement('div'); allRow.className = 'btn-row';
   allBtn = document.createElement('button'); allBtn.textContent = '一键全部协议';
   allStopBtn = document.createElement('button'); allStopBtn.textContent = '停止一键';
@@ -3073,8 +2819,8 @@
   pilotRow.append(pilotBtn, pilotStopBtn, keepOnBtn, copyLogBtn, entryModeBtn);
   pilotResult = document.createElement('pre');
   pilotResult.textContent = '全自动未开始；顺序：签到→明日礼包→广告/视频→游戏→去App（不自动施肥），循环 3 轮。';
-  // 顺序：状态 → 全自动 → 签到+礼包同一行 → 连续施肥 → 任务列表 → （隐藏的）自检 → 协议 → 一键 → 自动
-  box.append(text, pilotRow, pilotResult, signRow, giftResult, waterRow, waterResult,
+  // 顺序：状态 → 全自动 → 签到+礼包同一行 → 任务列表 → （隐藏的）自检 → 协议 → 一键 → 自动
+  box.append(text, pilotRow, pilotResult, signRow, giftResult,
     taskHeading, taskList, taskNote, diagBtn, diag, protocolHeading, protocolList, protocolResult,
     allRow, allResult, backRow, autoRow, autoResult);
   shadow.append(css, toggle, box); document.body.append(root);
@@ -3102,10 +2848,6 @@
   autoStopBtn.addEventListener('click', e => {
     if (!e.isTrusted) return;
     stopAuto();
-  });
-  waterBtn.addEventListener('click', e => {
-    if (!e.isTrusted || !isFarm()) return;
-    runWatering();
   });
   allBtn.addEventListener('click', e => {
     if (!e.isTrusted || !isFarm()) return;
@@ -3138,10 +2880,6 @@
   pilotStopBtn.addEventListener('click', e => {
     if (!e.isTrusted) return;
     stopPilot();
-  });
-  waterStopBtn.addEventListener('click', e => {
-    if (!e.isTrusted) return;
-    stopWatering();
   });
     draw();
     void initializeEntryPilot();

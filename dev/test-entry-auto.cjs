@@ -6,7 +6,7 @@ const source=fs.readFileSync(path.join(__dirname,'farm.js'),'utf8');
 const tail="  mount();\n  return root ? 'QFP_READY' : 'QFP_WAIT';";
 assert.equal(source.split(tail).length,2);
 let exposed=source.replace(tail,`  window.__entry_test={
- initializeEntryPilot, entryPilotTick, setEntryAutoEnabled, runPilot, stopPilot, runSignProto, runProtocol, runAuto, runAll, runWatering, runGift,
+ initializeEntryPilot, entryPilotTick, setEntryAutoEnabled, runPilot, stopPilot, runSignProto, runProtocol, runAuto, runAll, runGift,
  get enabled(){return entryAutoEnabled;},
  get pending(){return entryPilotPending;},get started(){return entryPilotStarted;},
  get cancelled(){return entryPilotCancelled;},get preparing(){return pilotPreparing;},get busy(){return pilotBusy;}
@@ -132,7 +132,7 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
   const t=fixture();const pending=t.api.runPilot();await flush();await t.page.advance(8000);
   assert.equal(t.pilotCalls,1);t.api.stopPilot();await t.page.advance(1000);await pending;
  });
- for(const action of ['runSignProto','runProtocol','runAuto','runAll','runWatering','runGift']){
+ for(const action of ['runSignProto','runProtocol','runAuto','runAll','runGift']){
   await check('倒计时期间手动'+action+'接管，不再额外自动启动',async()=>{
    const t=fixture();await flush();
    const pending=action==='runProtocol'?t.api[action](999,'complete'):t.api[action]();
@@ -238,6 +238,6 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
   assert.equal(t.api.preparing,false);assert.equal(t.api.busy,false);assert.equal(t.posts.length,0);
   assert.match(t.ui.panel.children[2].textContent,/启动已取消/);
  });
- assert.equal(passes,30,'all auto-entry regressions must finish');
+ assert.equal(passes,29,'all auto-entry regressions must finish');
  console.log('ENTRY_AUTO_OK checks='+passes+' live_network=0 precise_delay_ms=8000');
 })().catch(e=>{console.error(e);process.exitCode=1;});

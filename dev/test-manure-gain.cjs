@@ -42,7 +42,6 @@ function build() {
       .respond(payload);
     await flush();
     const after = panelText(t.ui);
-    assert.match(after, /今日施肥次数：10 次（服务端流水，跨平台合计）/, '施肥流水两行各 5 次=10；实际：' + after);
     assert.match(after, /今日获取肥料：2288（服务端流水 3 笔）/,
       '当天正数入账求和：1600+188+500=2288，排除负数支出与昨日记录；实际：' + after);
     assert.match(after, /服务端入账明细（最近 3 条）：/, '明细行改用服务端流水');

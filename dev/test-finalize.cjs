@@ -6,7 +6,7 @@ const source = fs.readFileSync(path.join(__dirname, 'farm.js'), 'utf8');
 const tail = "  mount();\n  return root ? 'QFP_READY' : 'QFP_WAIT';";
 assert.equal(source.split(tail).length, 2);
 const exposed = source.replace(tail, `  window.__finish_test = {
- pilotNothingLeft, runPilot, stopPilot, runWatering, stopWatering, refreshCredentials, applyHome,
+ pilotNothingLeft, runPilot, stopPilot, refreshCredentials, applyHome,
  scheduleFarmRefresh, refreshFarmPage, restorePilotFinish, resumeFarmRefresh, cancelFarmRefresh,
  get state() { return {...state}; }, get cred() { return {...cred}; },
  get pending() { return !!farmRefreshPending; }, get pilotBusy() { return pilotBusy; }
@@ -134,14 +134,6 @@ async function idleCheck(opts){const t=fixture(opts);const c=await t.api.refresh
   const t=fixture({noReload:true});t.api.scheduleFarmRefresh(await t.api.refreshCredentials('test',true));await timers(t);
   assert.equal(t.api.pending,false);assert.equal(t.reloads,0);
  });
- await check('刷新等待期间开始手动施肥：取消旧刷新，不打断新的操作',async()=>{
-  const gate=deferred();let homeSeen=0;
-  const t=fixture({route(c,u){if(c.path==='/home'){homeSeen++;if(homeSeen===2)return reply(u,gate.promise);}}});
-  const c=await t.api.refreshCredentials('test',true);await flush();
-  t.api.scheduleFarmRefresh(c);
-  const water=t.api.runWatering();await flush();await timers(t,1);assert.equal(t.reloads,0);assert.equal(t.api.pending,false);
-  gate.resolve(ok(home(0,true)));await settle(t,water);assert.equal(t.posts.length,0);
- });
  await check('刷新后完成结果一-shot恢复，同账号恢复面板与防熄屏，不重跑业务',async()=>{
   const session=new Map([[KEY,JSON.stringify({owner:'uid:fixture-user',at:Date.now(),result:'DONE_RESULT_MARKER',open:true,keep:true})]]);
   const t=fixture({session});await flush(16);
@@ -159,71 +151,6 @@ async function idleCheck(opts){const t=fixture(opts);const c=await t.api.refresh
   const session=new Map([[KEY,JSON.stringify({owner:'uid:fixture-user',at:Date.now()-121000,result:'EXPIRED_MARKER',open:true})]]);
   const t=fixture({session});await flush();assert.doesNotMatch(t.ui.panel.children[2].textContent,/EXPIRED_MARKER/);assert.equal(t.posts.length,0);
  });
- await check('施肥5次剩余施2次：过程中暂估3，结束GET权威剩余3并去掉估算标记',async()=>{
-  let homes=0,waters=0;const gate=deferred();
-  const t=fixture({route(c,u){
-   if(c.path==='/home')return reply(u,++homes<=2?ok(home(5,true)):gate.promise);
-   if(c.path==='/watering'){waters++;return reply(u,ok({leftHappyPoint:100000-waters*600,currentCost:600,statistics:{dailyAppWateringCount:waters}}));}
-  }});
-  t.ui.panel.children[5].children[0].value='2';const pending=t.api.runWatering();await flush();
-  for(let i=0;i<8&&waters<2;i++){t.page.elapseTimers();await flush(10);}
-  assert.equal(waters,2);assert.equal(t.api.state.waterLeft,3);assert.equal(t.api.state.waterLeftEstimated,true);
-  gate.resolve(ok(home(3,true)));await settle(t,pending);
-  assert.equal(t.api.state.waterLeft,3);assert.equal(t.api.state.waterLeftEstimated,false);
-  assert.match(t.ui.stats.textContent,/本平台剩余：3 次/);assert.doesNotMatch(t.ui.stats.textContent,/估算待回查/);
- });
- await check('跨端又消耗次数：以结束GET权威结果为准，不能只减本机2次',async()=>{
-  let homes=0,waters=0;const t=fixture({route(c,u){
-   if(c.path==='/home')return reply(u,ok(home(++homes<=2?5:1,true)));
-   if(c.path==='/watering'){waters++;return reply(u,ok({currentCost:600,leftHappyPoint:50000,statistics:{dailyAppWateringCount:waters}}));}
-  }});
-  t.ui.panel.children[5].children[0].value='2';await settle(t,t.api.runWatering());
-  assert.equal(waters,2);assert.equal(t.api.state.waterLeft,1);assert.equal(t.api.state.waterLeftEstimated,false);
- });
- await check('服务器首条拒绝：不扣剩余次数，也不继续POST',async()=>{
-  const t=fixture({home:home(5,true),route(c,u){if(c.path==='/watering')return reply(u,bad('UserFuqiNotEnoughError'));}});
-  t.ui.panel.children[5].children[0].value='3';await settle(t,t.api.runWatering());
-  assert.equal(t.posts.length,1);assert.equal(t.api.state.waterLeft,5);assert.match(t.ui.panel.children[6].textContent,/停止/);
- });
- await check('成功1次后第2条拒绝：剩余4，拒绝不额外扣次数',async()=>{
-  let homes=0,waters=0;const t=fixture({route(c,u){
-   if(c.path==='/home')return reply(u,ok(home(++homes<=2?5:4,true)));
-   if(c.path==='/watering')return reply(u,++waters===1?ok({currentCost:600,leftHappyPoint:99400,statistics:{dailyAppWateringCount:1}}):bad('UserFuqiNotEnoughError'));
-  }});
-  t.ui.panel.children[5].children[0].value='3';await settle(t,t.api.runWatering());
-  assert.equal(t.posts.length,2);assert.equal(t.api.state.waterLeft,4);assert.match(t.ui.panel.children[6].textContent,/已施肥 1 次/);
- });
- await check('最终GET失败：保留暂估3且明确标注，不能伪称权威数据',async()=>{
-  let homes=0;const t=fixture({route(c,u){
-   if(c.path==='/home')return reply(u,++homes<=2?ok(home(5,true)):bad('READ_ERROR'));
-   if(c.path==='/watering')return reply(u,ok({currentCost:600,leftHappyPoint:50000,statistics:{dailyAppWateringCount:2}}));
-  }});
-  t.ui.panel.children[5].children[0].value='2';await settle(t,t.api.runWatering());
-  assert.equal(t.api.state.waterLeft,3);assert.equal(t.api.state.waterLeftEstimated,true);assert.match(t.ui.stats.textContent,/估算待回查/);
- });
- await check('服务端没给剩余字段：不从单平台todayWatered猜跨平台剩余',async()=>{
-  const t=fixture({home:home(null,true),route(c,u){if(c.path==='/watering')return reply(u,ok({currentCost:600,leftHappyPoint:50000,statistics:{dailyAppWateringCount:10}}));}});
-  t.ui.panel.children[5].children[0].value='2';await settle(t,t.api.runWatering());
-  assert.equal(t.api.state.waterLeft,null);assert.equal(t.posts.length,2);
- });
- await check('第一条POST在途时停止：只扣成功一次，最终回查剩余4',async()=>{
-  let homes=0;const gate=deferred(),t=fixture({route(c,u){
-   if(c.path==='/home')return reply(u,ok(home(++homes<=2?5:4,true)));
-   if(c.path==='/watering')return reply(u,gate.promise);
-  }});
-  t.ui.panel.children[5].children[0].value='3';const pending=t.api.runWatering();await flush(10);assert.equal(t.posts.length,1);
-  t.api.stopWatering();gate.resolve(ok({currentCost:600,leftHappyPoint:99400,statistics:{dailyAppWateringCount:1}}));await settle(t,pending);
-  assert.equal(t.posts.length,1);assert.equal(t.api.state.waterLeft,4);
- });
- await check('最终回查期间切号：旧回包不得覆盖新账号剩余次数',async()=>{
-  let homes=0;const gate=deferred(),t=fixture({native:{kps_wg:'FAKE_A',uId:'A'},route(c,u){
-   if(c.path==='/home')return reply(u,++homes<=2?ok(home(5,true)):gate.promise);
-   if(c.path==='/watering')return reply(u,ok({currentCost:600,leftHappyPoint:50000,statistics:{dailyAppWateringCount:1}}));
-  }});
-  t.ui.panel.children[5].children[0].value='1';const pending=t.api.runWatering();await flush(12);
-  assert.equal(homes,3);t.page.setNativeAccount({kps_wg:'FAKE_B',uId:'B'});await t.api.refreshCredentials('B',true);t.api.applyHome(home(99,true));
-  gate.resolve(ok(home(4,true)));await settle(t,pending);assert.equal(t.api.state.waterLeft,99);
- });
- assert.equal(passed,32,'all new cases must finish');
+ assert.equal(passed,23,'all new cases must finish');
  console.log('FINALIZE_OK checks='+passed+' live_network=0');
 })().catch(e=>{console.error(e);process.exitCode=1;});

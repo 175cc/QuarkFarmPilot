@@ -41,8 +41,8 @@ function build() {
     throw Error('unexpected route ' + path);
   });
   return {page, ui, calls,
-    allBtn: ui.panel.children[15].children[0],
-    allResult: ui.panel.children[16],
+    allBtn: ui.panel.children[13].children[0],
+    allResult: ui.panel.children[14],
     posts: () => calls.filter(c => c.method === 'POST' && c.path === '/task/triggerTask')};
 }
 async function drive(t, rounds = 120) {

@@ -20,7 +20,7 @@ function replaceOnce(text, anchor, replacement, label) {
 }
 const instrumented = replaceOnce(source, tail, `  window.__write_guard_test = {
     runSignProto, runProtocol, runAuto, stopAuto, runAll, stopAll,
-    runPilot, stopPilot, runGift, claimTomorrowGift, runWatering, stopWatering,
+    runPilot, stopPilot, runGift, claimTomorrowGift,
     refreshCredentials, gainRead, ledgerRead,
     businessState: typeof businessState === 'function' ? businessState : null,
     taskGuardRead: typeof taskGuardRead === 'function' ? taskGuardRead : null,
@@ -109,7 +109,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const TASK_POST = '/task/triggerTask';
 const SIGN_POST = '/task/triggerSignIn';
 const GIFT_POST = '/task/drawCustomTaskAward';
-const WATER_POST = '/watering';
 const ok = data => ({success: true, code: 'OK', data});
 const bad = code => ({success: false, code, data: {}});
 const prize = amount => ({win: true, rewardType: 'farm', rewardItem: {amount}});
@@ -172,7 +171,6 @@ function fixture(opts = {}) {
   const byOwner = new Map(), tokens = new Map(), signed = new Map(), tomorrow = new Map(), waterLeft = new Map();
   const calls = [], posts = [], bridges = [], logs = [], tracked = [];
   let account = {uid: opts.uid || 'A', kps: opts.kps || 'OFFLINE_KPS_A'};
-  let wateringDone = 0;
   function ensureOwner(uid) {
     if (!byOwner.has(uid)) byOwner.set(uid, clone(baseRows));
     if (!signed.has(uid)) signed.set(uid, opts.signed === undefined ? true : !!opts.signed);
@@ -193,7 +191,6 @@ function fixture(opts = {}) {
     }
     if (name === 'biz.ucparams') return {ut: 'OFFLINE_UT%2F1'};
     if (name === 'spam.sign') return {output_text: 'OFFLINE_SIGNATURE'};
-    if (name === 'security.miniwua') return {output: {'x-umt': 'OFFLINE_U', 'x-mini-wua': 'OFFLINE_M'}};
     assert.fail('Unconfigured offline bridge: ' + name);
   }};
   // Passive input only; no XHR is sent and no real credentials are captured.
@@ -263,18 +260,10 @@ function fixture(opts = {}) {
       }
       return reply(raw, ok({pointAmount: 0}));
     }
-    if (method === 'POST' && c.path === WATER_POST) {
-      assert.equal(body.waterTimes, 1);
-      wateringDone++; waterLeft.set(uid, Math.max(0, waterLeft.get(uid) - 1));
-      return reply(raw, ok({leftHappyPoint: 100000 - wateringDone * 600, currentCost: 600,
-        statistics: {dailyAppWateringCount: wateringDone}}));
-    }
     unexpectedTransport++;
     assert.fail('Unconfigured endpoint is blocked: ' + method + ' ' + c.path);
   });
   const ui = page.mount();
-  // Set only the OFFLINE input; no real Android/UI interaction is used.
-  ui.panel.children[5].children[0].value = '1';
   const t = {
     page, ui, clock, storage, storageAttempts, session, control, calls, posts, bridges, nativeCalls, logs, tracked,
     get api() { return page.window.__write_guard_test; },
@@ -343,10 +332,9 @@ const starts = {
   sign: t => t.api.runSignProto(),
   single: t => t.api.runProtocol(t.rows[0]?.id || 101, 'complete'),
   auto: t => t.api.runAuto(), all: t => t.api.runAll(), pilot: t => t.api.runPilot(),
-  gift: t => t.api.runGift(), tomorrow: t => t.api.claimTomorrowGift(t.api.cred),
-  water: t => t.api.runWatering()
+  gift: t => t.api.runGift(), tomorrow: t => t.api.claimTomorrowGift(t.api.cred)
 };
-const stops = {auto: 'stopAuto', all: 'stopAll', pilot: 'stopPilot', water: 'stopWatering'};
+const stops = {auto: 'stopAuto', all: 'stopAll', pilot: 'stopPilot'};
 const start = (t, kind) => t.begin(() => starts[kind](t));
 async function run(t, kind, opts) { return settle(t, start(t, kind), opts); }
 async function seed(t) { return settle(t, t.begin(() => t.api.refreshCredentials('offline-test-seed', true))); }
@@ -380,7 +368,7 @@ test('01 public exports, offline transport and newly scheduled timers survive el
   t.page.elapseTimers(); assert.deepEqual(fired, ['old']);
   t.page.elapseTimers(); assert.deepEqual(fired, ['old', 'new']);
   for (const name of ['runSignProto', 'runProtocol', 'runAuto', 'stopAuto', 'runAll', 'stopAll',
-    'runPilot', 'stopPilot', 'runGift', 'claimTomorrowGift', 'runWatering', 'stopWatering',
+    'runPilot', 'stopPilot', 'runGift', 'claimTomorrowGift', 
     'refreshCredentials', 'gainRead', 'ledgerRead', 'businessState', 'taskGuardRead']) {
     assert.equal(typeof t.api[name], 'function', 'Public entry: ' + name);
   }
@@ -507,7 +495,7 @@ test('09 transport throws AFTER dispatch: unknown progress persists, not replaye
 });
 
 test('10 native credential and prerequisite GET throw/timeout failures send zero and never create ledger entries', async () => {
-  for (const kind of ['single', 'auto', 'all', 'pilot', 'gift', 'water']) {
+  for (const kind of ['single', 'auto', 'all', 'pilot', 'gift']) {
     for (const failure of ['native-throw', 'native-timeout', 'get-throw', 'get-timeout']) {
       const gate = deferred();
       const t = fixture({route(c, url) {
@@ -526,9 +514,9 @@ test('10 native credential and prerequisite GET throw/timeout failures send zero
   }
 });
 
-test('11 ut/sign/miniwua throw or timeout BEFORE dispatch: no false failure ledger or task-budget debit', async () => {
+test('11 ut/sign throw or timeout BEFORE dispatch: no false failure ledger or task-budget debit', async () => {
   for (const [kind, bridgeName] of [['all', 'biz.ucparams'], ['all', 'spam.sign'],
-    ['single', 'spam.sign'], ['auto', 'biz.ucparams'], ['water', 'security.miniwua']]) {
+    ['single', 'spam.sign'], ['auto', 'biz.ucparams']]) {
     for (const failure of ['throw', 'timeout']) {
       const gate = deferred();
       const t = fixture({bridge(name) {
@@ -583,9 +571,9 @@ test('13 all eight write entries own the same root lock during credential/pre-GE
   }
 });
 
-test('14 root lock survives ut/sign/miniwua and an in-flight POST; manual calls do not become nested children', async () => {
+test('14 root lock survives ut/sign and an in-flight POST; manual calls do not become nested children', async () => {
   for (const [kind, stage] of [['sign', 'biz.ucparams'], ['single', 'spam.sign'],
-    ['water', 'security.miniwua'], ['gift', 'POST']]) {
+    ['gift', 'POST']]) {
     const gate = deferred(); let paused = false;
     const t = fixture({signed: false, bridge(name) {
       if (name === stage) { paused = true; return gate.promise; }
@@ -651,11 +639,11 @@ test('16 stopping while native credentials or prerequisite GET are pending sends
   }
 });
 
-test('17 stop at ut/sign/miniwua checkpoints sends zero, does not unlock by late bridge completion', async () => {
+test('17 stop at ut/sign checkpoints sends zero, does not unlock by late bridge completion', async () => {
   for (const [kind, bridgeName, phase] of [['auto', 'biz.ucparams'], ['auto', 'spam.sign'],
     ['all', 'biz.ucparams'], ['all', 'spam.sign'], ['pilot', 'biz.ucparams', 'sign'],
     ['pilot', 'spam.sign', 'sign'], ['pilot', 'biz.ucparams', 'gift'], ['pilot', 'spam.sign', 'gift'],
-    ['water', 'biz.ucparams'], ['water', 'security.miniwua']]) {
+    ['pilot', 'spam.sign', 'gift']]) {
     const gate = deferred(); let paused = false;
     const t = fixture({signed: kind === 'pilot' && phase === 'sign' ? false : true,
       tomorrowReceived: phase === 'gift' ? false : true, bridge(name) {
@@ -686,14 +674,10 @@ test('18 stop AFTER dispatch still counts one successful in-flight operation, no
       t.api[stops[kind]](); assert.equal(business(t).cancelled, true);
     } finally {
       t.control.route = null;
-      gate.resolve(kind === 'water' ? ok({leftHappyPoint: 99400, currentCost: 600,
-        statistics: {dailyAppWateringCount: 1}}) : taskOK(sent?.body.taskId || 180));
+      gate.resolve(taskOK(sent?.body.taskId || 180));
     }
     await settle(t, pending, {allowRejection: true}); assertIdle(t);
-    if (kind === 'water') {
-      assert.equal(t.posts[0].path, WATER_POST); assertCounts(t, 0, 0);
-      assert.match(t.ui.panel.textContent, /施肥\s*1\s*次/, 'An already-sent successful watering is not reported as zero');
-    } else assertCounts(t, 1, 100);
+    assertCounts(t, 1, 100);
     await noLaterWrites(t, 1);
   }
 });
@@ -808,14 +792,11 @@ test('24 auto/all/single share exactly 30 actual task POSTs; sign and watering n
   assertCounts(t, 28, 2800);
   t.rows = [task('game', 2450)]; await run(t, 'single'); assertCounts(t, 29, 2900);
   assert.equal(await run(t, 'sign'), true); assertCounts(t, 29, 3000);
-  await run(t, 'water'); assertCounts(t, 29, 3000);
   t.rows = [task('video', 2451)]; await run(t, 'auto'); assertCounts(t, 30, 3100);
   t.rows = [task('game', 2452)]; await run(t, 'all'); await run(t, 'single'); assertCounts(t, 30, 3100);
   t.rows = [task('video', 2453)]; await run(t, 'auto'); assertCounts(t, 30, 3100);
-  await run(t, 'water'); assertCounts(t, 30, 3100);
   assert.equal(t.posts.filter(c => c.path === SIGN_POST).length, 1);
-  assert.equal(t.posts.filter(c => c.path === WATER_POST).length, 2, 'Watering is still available at task-budget exhaustion');
-  assert.equal(t.posts.length, 33);
+  assert.equal(t.posts.length, 31);
   const fresh = fixture({rows: [task('video', 2454), task('game', 2455)], storage: t.storage, now: t.clock.now});
   await run(fresh, 'all'); await run(fresh, 'auto'); await run(fresh, 'single');
   assert.equal(fresh.posts.length, 0); assert.equal(guard(fresh).total, 30); assert.equal(fresh.api.ledgerRead().total, 30);
@@ -866,7 +847,7 @@ test('26 guarded GET authentication or rate-limit response stops before POST and
       assert.ok(guard(t).cooldownUntil > t.clock.now);
       assert.ok(business(t).fault); assertIdle(t);
       t.control.route = null;
-      for (const next of ['sign', 'single', 'gift', 'water']) await run(t, next, {allowRejection: true});
+      for (const next of ['sign', 'single', 'gift']) await run(t, next, {allowRejection: true});
       assert.equal(t.posts.length, 0, 'A limited query cannot be followed by a different write entry');
     }
   }
@@ -882,15 +863,19 @@ test('27 each queued task is revalidated after the preceding task; newly complet
   assertCounts(t, 1, 100); assert.equal(taskPosts(t)[0].body.taskId, 270); assertIdle(t);
 });
 
-test('28 server TIMEOUT is an unknown watering outcome, not proof of no commit or daily quota exhaustion', async () => {
-  const t = fixture({waterLeft: 12, route(c, url) {
-    if (c.method === 'POST' && c.path === WATER_POST) return reply(url, bad('TIMEOUT'));
+test('28 server TIMEOUT is an unknown write outcome, not proof of no commit', async () => {
+  const t = fixture({rows: [task('video', 280)], route(c, url) {
+    if (c.method === 'POST' && c.path === TASK_POST) return reply(url, bad('TIMEOUT'));
   }});
-  await run(t, 'water'); assert.equal(t.posts.length, 1); assert.equal(guard(t).total, 0);
+  await seed(t);
+  await run(t, 'single'); assert.equal(t.posts.length, 1);
+  // 任务类写请求遇 TIMEOUT 记为 unknown 并进 tried 台账（1 条），正是防重放的那条路径。
+  assert.equal(guard(t).total, 1);
   assert.equal(business(t).fault?.unknown, true); assertIdle(t);
-  await run(t, 'water'); assert.equal(t.posts.length, 1, 'No immediate repeat after a business TIMEOUT');
-  const fresh = fixture({storage: t.storage, now: t.clock.now, waterLeft: 12});
-  await run(fresh, 'water'); assert.equal(fresh.posts.length, 0, 'A fresh page cannot forget the unresolved write');
+  await run(t, 'single'); assert.equal(t.posts.length, 1, 'No immediate repeat after a business TIMEOUT');
+  const fresh = fixture({rows: [task('video', 280)], storage: t.storage, now: t.clock.now});
+  await seed(fresh);
+  await run(fresh, 'single'); assert.equal(fresh.posts.length, 0, 'A fresh page cannot forget the unresolved write');
 });
 
 test('29 ordinary NOT_BEGIN ends tomorrow-gift business once, not account-wide cooldown or remaining task stages', async () => {

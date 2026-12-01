@@ -103,12 +103,14 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
   const t=fixture({session});await flush(16);await t.page.advance(10000);
   assert.match(t.ui.panel.children[2].textContent,/AUTO_DONE_MARKER/);assert.equal(t.pilotCalls,0);assert.equal(t.api.enabled,true);assert.match(button(t).textContent,/：开/);
  });
- await check('旧控件索引和签到礼包同一行不变：开关仅追加全自动行',async()=>{
+ await check('控件索引与签到礼包同一行：施肥行已移除，全自动行不变',async()=>{
   const t=manual();await flush();const row=t.ui.panel.children[1];assert.equal(row.children.length,5);
   assert.match(row.children[0].textContent,/全自动/);assert.match(row.children[1].textContent,/停止/);
   assert.match(row.children[2].textContent,/防熄屏/);assert.match(row.children[3].textContent,/复制日志/);
   assert.equal(t.ui.panel.children[3].children.length,3);assert.match(t.ui.panel.children[3].children[0].textContent,/签到/);
-  assert.equal(t.ui.panel.children[5].children[0].value,'200');
+  // 施肥行（原 children[5] 输入框 + children[6] 结果）已删除，任务标题直接接在礼包结果之后。
+  assert.match(t.ui.panel.children[5].textContent,/任务列表|任务/);
+  assert.doesNotMatch(t.ui.panel.textContent,/连续施肥|停止施肥/);
  });
  assert.equal(passed,19,'all entry-mode regressions must finish');
  console.log('ENTRY_MODE_OK checks='+passed+' default=manual persistent_switch=true live_network=0');

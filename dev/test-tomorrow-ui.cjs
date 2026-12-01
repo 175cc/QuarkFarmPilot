@@ -148,7 +148,7 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
   const t=fixture();await flush();assert.equal(t.ui.panel.children[1].children.length,5);
   assert.match(t.mode.textContent,/进农场自动：关.*v0\.1\.167/);assert.equal(t.mode.className,'entry-mode');
   assert.match(t.mode.style.cssText,/order:-1/);assert.match(t.mode.style.cssText,/flex:0 0 100%/);assert.match(t.mode.style.cssText,/width:100%/);
-  assert.equal(t.ui.panel.children[3].children.length,3);assert.equal(t.ui.panel.children[5].children[0].value,'200');
+  assert.equal(t.ui.panel.children[3].children.length,3);assert.doesNotMatch(t.ui.panel.textContent,/连续施肥/);
  });
  await check('已领禁用与进农场自动开关互不影响：仍可改持久模式',async()=>{
   const t=fixture();await ready(t,claimedPacket.data);trustedClick(t.mode);assert.equal(t.storage.get('qfp_entry_auto_enabled_v1'),'1');

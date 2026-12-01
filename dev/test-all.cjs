@@ -53,9 +53,9 @@ function build(rows, options = {}) {
   });
   return {
     page, ui, calls, settled,
-    allBtn: ui.panel.children[15].children[0],
-    allStopBtn: ui.panel.children[15].children[1],
-    allResult: ui.panel.children[16],
+    allBtn: ui.panel.children[13].children[0],
+    allStopBtn: ui.panel.children[13].children[1],
+    allResult: ui.panel.children[14],
     posts: () => calls.filter(c => c.params.method === 'POST'),
   };
 }

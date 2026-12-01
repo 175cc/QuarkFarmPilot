@@ -62,8 +62,8 @@ function build(rows, options = {}) {
     } else throw Error('unexpected route ' + path);
     return {ok: true, status: 200, url, json: async () => payload};
   });
-  const protocolList = ui.panel.children[13];
-  const protocolResult = ui.panel.children[14];
+  const protocolList = ui.panel.children[11];
+  const protocolResult = ui.panel.children[12];
   return {
     page, ui, calls, protocolList, protocolResult, signTexts, settled,
     buttons: () => protocolList.children.map(row => row.children[2]),
