@@ -2,3 +2,4 @@
 5ae8c86a81f5b7b69fb40269d8a923dd6759ed9d2c362a91386300ef2f0a7373  历史版本/QuarkFarmPilot-0.1.166-handover-20261128.zip
 7b500ffcae9efd12503ca8b7ee0232b757d3755800c88b2d3c3ad00cc77aa4a5  历史版本/QuarkFarmPilot-0.1.167.apk
 4e00b85570d4feb5802f149d86139e2c21cba7f175cfea73ebe0167ccaf30cf4  历史版本/QuarkFarmPilot-0.1.169.apk
+98a315e62fbfc8fac8207ca50fa3eb63cea6dba929a2f0f640ab7fc34e6cfbcb  QuarkFarmPilot-0.1.181.apk
