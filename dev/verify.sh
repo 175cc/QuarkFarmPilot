@@ -1,5 +1,5 @@
 #!/bin/sh
-# 改完先跑这个：语法 + 全部离线测试；加 --build 再出 APK。
+# 改完先跑这个：语法 + 全部离线测试；加 --build 再出开发版 APK。
 set -eu
 cd "$(dirname "$0")"
 node --check farm.js

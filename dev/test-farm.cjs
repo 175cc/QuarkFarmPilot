@@ -12,7 +12,7 @@ const fallback = '打开原页面做任务后读取';
 
 class Element extends EventTarget {
   constructor() {
-    super(); this.style = {}; this.children = []; this.scrollTop = 0; this.parentElement = null;
+    super(); this.style = {}; this.children = []; this.scrollTop = 0; this.parentElement = null; this.attrs = Object.create(null);
     this._text = ''; this._classes = new Set(); this.classList = {
       contains: name => this._classes.has(name),
       add: (...names) => names.forEach(n => this._classes.add(n)),
@@ -21,6 +21,8 @@ class Element extends EventTarget {
   }
   set className(value) { this._classes = new Set(String(value).split(/\s+/).filter(Boolean)); }
   get className() { return [...this._classes].join(' '); }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
+  getAttribute(name) { return this.attrs[name] ?? null; }
   attachShadow() { return this.shadow = new Element(); }
   append(...nodes) { for (const n of nodes) { n.parentElement = this; this.children.push(n); } }
   replaceChildren(...nodes) { this._text = ''; this.children = []; this.append(...nodes); }
@@ -47,6 +49,7 @@ class Element extends EventTarget {
 function setup(withSign = false, opts = {}) {
   const document = new EventTarget();
   document.createElement = () => new Element();
+  const session = opts.session || new Map();
   document.querySelectorAll = selector => selector === '.sign-in-task-item' && document.signCard ? [document.signCard] : [];
   document.hidden = false;
   let observerCallback, fetchCalls = 0, xhrCalls = 0;
@@ -80,6 +83,7 @@ function setup(withSign = false, opts = {}) {
     setTimeout(fn, ms) { const id = ++timerId; if (!opts.autoEntry && fn.name === 'entryPilotTick') return id; timers.set(id, {fn, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
   };
+  context.sessionStorage = {getItem: k => session.get(k) ?? null, setItem: (k,v) => session.set(k,String(v)), removeItem: k => session.delete(k)};
   if (!opts.noStorage) {
     const storage = opts.storage || new Map();
     context.localStorage = {getItem: k => storage.get(k) ?? null, setItem: (k,v) => storage.set(k,String(v)), removeItem: k => storage.delete(k)};
@@ -107,7 +111,7 @@ function setup(withSign = false, opts = {}) {
       document.body = new Element(); observerCallback([]);
       const [css, toggle, panel] = document.body.children[0].shadow.children;
       assert.match(css.textContent, /\.tasks\{max-height:[^;]+;overflow-y:auto/);
-      return {css, toggle, panel, stats: panel.children[0], sign: panel.children[3].children[0], list: panel.children[6],
+      return {root: document.body.children[0], css, toggle, panel, stats: panel.children[0], sign: panel.children[3].children[0], list: panel.children[6],
         diagBtn: panel.children[8], diag: panel.children[9]};
     },
     xhr(payload, opts = {}) {
@@ -127,7 +131,7 @@ function setup(withSign = false, opts = {}) {
       await new Promise(resolve => setImmediate(resolve));
     },
     get counts() { return {fetchCalls, xhrCalls}; },
-    window,
+    window, session,
     setNativeAccount(account) { nativeOverride = account; },
     setProtocolRouter(fn) { protocolRouter = fn; },
     document,

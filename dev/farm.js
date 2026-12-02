@@ -4,6 +4,93 @@
     location.pathname === '/apps/quark_baba_farm/routes/index' && window === window.top;
   if (!isFarm()) return 'QFP_SKIP';
   const ID = 'eta-quark-farm-pilot';
+  function completionSignals(key, flow) {
+    const attr = 'data-qfp-auto-done', ttl = 120000, maxMs = 86400000, space = 0x100000000000;
+    const fifo = [], seen = new Set();
+    let sequence, host = null, restored = false, expiryTimer = null;
+    const hex = (v, n) => v.toString(16).padStart(n, '0');
+    function monotonic() {
+      try { const t = typeof performance !== 'undefined' && performance.now(); return Number.isFinite(t) ? t : null; }
+      catch (_) { return null; }
+    }
+    function prune(now) {
+      for (let i = fifo.length - 1; i >= 0; i--) {
+        if (fifo[i][0] > now || now - fifo[i][0] > ttl) {
+          seen.delete(fifo[i][1].slice(0, 24)); fifo.splice(i, 1);
+        }
+      }
+    }
+    function scheduleExpiry() {
+      if (expiryTimer !== null && typeof clearTimeout === 'function') clearTimeout(expiryTimer);
+      expiryTimer = null;
+      if (!fifo.length || typeof setTimeout !== 'function') return;
+      const oldest = Math.min.apply(null, fifo.map(row => row[0]));
+      expiryTimer = setTimeout(() => {
+        expiryTimer = null;
+        const before = fifo.length;
+        prune(Date.now());
+        if (fifo.length !== before) {
+          if (host) host.setAttribute(attr, fifo.map(row => row[1]).join(','));
+          try { sessionStorage.setItem(key, JSON.stringify(fifo)); } catch (_) {}
+        }
+        scheduleExpiry();
+      }, Math.max(1, oldest + ttl + 1 - Date.now()));
+    }
+    function display() {
+      prune(Date.now());
+      if (host) host.setAttribute(attr, fifo.map(row => row[1]).join(','));
+      scheduleExpiry();
+    }
+    function restore() {
+      if (restored) return;
+      restored = true;
+      try {
+        const raw = sessionStorage.getItem(key); if (!raw || raw.length > 1024) return;
+        const rows = JSON.parse(raw), now = Date.now();
+        if (!Array.isArray(rows) || rows.length > 8) return;
+        for (const row of rows) {
+          if (!Array.isArray(row) || row.length !== 2 || !Number.isSafeInteger(row[0]) ||
+              row[0] < 0 || row[0] > now || now - row[0] > ttl || typeof row[1] !== 'string') continue;
+          const m = /^([0-9a-f]{24}):(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/.exec(row[1]);
+          if (!m || m[1][12] !== flow || Number(m[2]) > maxMs || Number(m[3]) < -1 ||
+              Number(m[3]) > 1e15 || seen.has(m[1])) continue;
+          seen.add(m[1]); fifo.push(row);
+        }
+      } catch (_) {}
+    }
+    function begin() {
+      try {
+        const wall = Date.now(), mono = monotonic();
+        if (!Number.isSafeInteger(wall) || wall < 0 || wall > 0xffffffffffff) return null;
+        display();
+        if (sequence === undefined) sequence = Math.floor(Math.random() * space);
+        let id;
+        do { id = hex(wall, 12) + flow + hex(sequence, 11); sequence = (sequence + 1) % space; }
+        while (seen.has(id));
+        return {id, wall, mono, published: false};
+      } catch (_) { return null; }
+    }
+    function complete(run, amount, finishedAtMono) {
+      if (!run || run.published) return;
+      run.published = true;
+      try {
+        const wall = Date.now(), mono = monotonic();
+        const endMono = Number.isFinite(finishedAtMono) ? finishedAtMono : mono;
+        const elapsed = endMono !== null && run.mono !== null ? endMono - run.mono : wall - run.wall;
+        if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > maxMs) return;
+        const daily = Number.isSafeInteger(amount) && amount >= 0 ? amount : -1;
+        const entry = run.id + ':' + Math.round(elapsed) + ':' + daily;
+        if (!/^([0-9a-f]{24}):(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/.test(entry)) return;
+        prune(wall);
+        fifo.push([wall, entry]); seen.add(run.id);
+        while (fifo.length > 8) seen.delete(fifo.shift()[1].slice(0, 24));
+        display();
+        try { sessionStorage.setItem(key, JSON.stringify(fifo)); } catch (_) {}
+      } catch (_) {}
+    }
+    return {mount(element) { host = element; restore(); display(); }, begin, complete};
+  }
+  const farmCompletion = completionSignals('qfp_farm_auto_done_v1', '1');
   const TASK_PATH = '/task/queryTaskList';
   const MANURE_PATH = '/manureHis';
   const MANURE_PAGE_SIZE = 50;
@@ -2012,6 +2099,7 @@
     if (!protocolContext({...cred})) { pilotNote('页面、账号参数或原生桥未就绪；未开始。'); return; }
     pilotRunEpoch += 1;
     pilotBusy = true; pilotStopRequested = false; pilotRound = 0; pilotStartedAt = Date.now();
+    const completionRun = farmCompletion.begin();
     const keepAtStart = keepOn;
     let allDone = false, finishedNormally = false;
     if (!keepOn) applyKeep(1);   // 全自动期间不能熄屏，自动开；结束后按结果恢复
@@ -2112,7 +2200,21 @@
       if (pilotHeartbeat !== null && typeof clearInterval === 'function') { clearInterval(pilotHeartbeat); pilotHeartbeat = null; }
       applyKeep(allDone ? 0 : keepAtStart);   // 全部完成一定关；中途停止/异常恢复进入时状态
       drawPilot(); if (text) draw();
-      if (finishedNormally && !token.fault && !businessCancelled(token)) scheduleFarmRefresh(c, token);
+      if (finishedNormally && !token.fault && !businessCancelled(token)) {
+        const completionEndedAt = (() => {
+          try { return typeof performance !== 'undefined' && Number.isFinite(performance.now()) ? performance.now() : null; }
+          catch (_) { return null; }
+        })();
+        try {
+          const latest = await protocolRequest(MANURE_PATH, c);
+          if (latest && latest.success === true && Array.isArray(latest.data))
+            applyManure(latest.data, 'pilot-complete');
+        } catch (_) {}
+        const fertilizerToday = Number.isSafeInteger(state.manureToday) ? state.manureToday : -1;
+        try { farmCompletion.complete(completionRun, fertilizerToday, completionEndedAt); } catch (_) {}
+        if (text) draw();
+        scheduleFarmRefresh(c, token);
+      }
     }
   }
 
@@ -2824,6 +2926,7 @@
     taskHeading, taskList, taskNote, diagBtn, diag, protocolHeading, protocolList, protocolResult,
     allRow, allResult, backRow, autoRow, autoResult);
   shadow.append(css, toggle, box); document.body.append(root);
+  farmCompletion.mount(root);
   toggle.addEventListener('click', e => {
     if (!e.isTrusted) return;
     box.hidden = !box.hidden;

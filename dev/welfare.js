@@ -271,6 +271,94 @@
     return (h >>> 0).toString(16).padStart(8, '0');
   }
 
+  function completionSignals(key, flow) {
+    const attr = 'data-qfp-auto-done', ttl = 120000, maxMs = 86400000, space = 0x100000000000;
+    const fifo = [], seen = new Set();
+    let sequence, host = null, restored = false, expiryTimer = null;
+    const hex = (v, n) => v.toString(16).padStart(n, '0');
+    function monotonic() {
+      try { const t = typeof performance !== 'undefined' && performance.now(); return Number.isFinite(t) ? t : null; }
+      catch (_) { return null; }
+    }
+    function prune(now) {
+      for (let i = fifo.length - 1; i >= 0; i--) {
+        if (fifo[i][0] > now || now - fifo[i][0] > ttl) {
+          seen.delete(fifo[i][1].slice(0, 24)); fifo.splice(i, 1);
+        }
+      }
+    }
+    function scheduleExpiry() {
+      if (expiryTimer !== null && typeof clearTimeout === 'function') clearTimeout(expiryTimer);
+      expiryTimer = null;
+      if (!fifo.length || typeof setTimeout !== 'function') return;
+      const oldest = Math.min.apply(null, fifo.map(row => row[0]));
+      expiryTimer = setTimeout(() => {
+        expiryTimer = null;
+        const before = fifo.length;
+        prune(Date.now());
+        if (fifo.length !== before) {
+          if (host) host.setAttribute(attr, fifo.map(row => row[1]).join(','));
+          try { sessionStorage.setItem(key, JSON.stringify(fifo)); } catch (_) {}
+        }
+        scheduleExpiry();
+      }, Math.max(1, oldest + ttl + 1 - Date.now()));
+    }
+    function display() {
+      prune(Date.now());
+      if (host) host.setAttribute(attr, fifo.map(row => row[1]).join(','));
+      scheduleExpiry();
+    }
+    function restore() {
+      if (restored) return;
+      restored = true;
+      try {
+        const raw = sessionStorage.getItem(key); if (!raw || raw.length > 1024) return;
+        const rows = JSON.parse(raw), now = Date.now();
+        if (!Array.isArray(rows) || rows.length > 8) return;
+        for (const row of rows) {
+          if (!Array.isArray(row) || row.length !== 2 || !Number.isSafeInteger(row[0]) ||
+              row[0] < 0 || row[0] > now || now - row[0] > ttl || typeof row[1] !== 'string') continue;
+          const m = /^([0-9a-f]{24}):(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/.exec(row[1]);
+          if (!m || m[1][12] !== flow || Number(m[2]) > maxMs || Number(m[3]) < -1 ||
+              Number(m[3]) > 1e15 || seen.has(m[1])) continue;
+          seen.add(m[1]); fifo.push(row);
+        }
+      } catch (_) {}
+    }
+    function begin() {
+      try {
+        const wall = Date.now(), mono = monotonic();
+        if (!Number.isSafeInteger(wall) || wall < 0 || wall > 0xffffffffffff) return null;
+        display();
+        if (sequence === undefined) sequence = Math.floor(Math.random() * space);
+        let id;
+        do { id = hex(wall, 12) + flow + hex(sequence, 11); sequence = (sequence + 1) % space; }
+        while (seen.has(id));
+        return {id, wall, mono, published: false};
+      } catch (_) { return null; }
+    }
+    function complete(run, amount, finishedAtMono) {
+      if (!run || run.published) return;
+      run.published = true;
+      try {
+        const wall = Date.now(), mono = monotonic();
+        const endMono = Number.isFinite(finishedAtMono) ? finishedAtMono : mono;
+        const elapsed = endMono !== null && run.mono !== null ? endMono - run.mono : wall - run.wall;
+        if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > maxMs) return;
+        const daily = Number.isSafeInteger(amount) && amount >= 0 ? amount : -1;
+        const entry = run.id + ':' + Math.round(elapsed) + ':' + daily;
+        if (!/^([0-9a-f]{24}):(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/.test(entry)) return;
+        prune(wall);
+        fifo.push([wall, entry]); seen.add(run.id);
+        while (fifo.length > 8) seen.delete(fifo.shift()[1].slice(0, 24));
+        display();
+        try { sessionStorage.setItem(key, JSON.stringify(fifo)); } catch (_) {}
+      } catch (_) {}
+    }
+    return {mount(element) { host = element; restore(); display(); }, begin, complete};
+  }
+  const welfareCompletion = completionSignals('wfp_auto_done_v1', '2');
+
   class ProtocolError extends Error {
     constructor(code, message) { super(message || code); this.code = code; }
   }
@@ -1574,8 +1662,10 @@
     state.stop = false;
     const report = newReport(mode);
     state.report = report;
+    const completionRun = mode === 'full' ? welfareCompletion.begin() : null;
+    let fullReturned = false;
     log('开始运行：' + mode + '（版本 ' + VERSION + '）');
-    let startCoin = null;
+    let startCoin = null, completionEndedAt = null, completedCoinBalance = -1;
     try {
       const id = await identity(true);
       // 运行开始时的账号切换只清台账，不阻断本次流程；运行中再次切换才停
@@ -1617,7 +1707,10 @@
         report.snapshot = snapshot;
         if (mode === 'signin' && !state.stop) await runSigninGroup(report, id, options);
         if (mode === 'videos' && !state.stop) await runVideos(report, options);
-        if (mode === 'full' && !state.stop) await runWelfarePilot(report, id, options);
+        if (mode === 'full' && !state.stop) {
+          await runWelfarePilot(report, id, options);
+          fullReturned = true;
+        }
       }
     } catch (error) {
       report.ok = false;
@@ -1625,19 +1718,36 @@
       failLog('运行终止：' + brief(error && error.message || error));
     } finally {
       report.finishedAt = new Date().toISOString();
+      const held = report.heldTasks && Object.keys(report.heldTasks).length > 0;
+      const completedNormally = mode === 'full' && completionRun && fullReturned &&
+        report.ok === true && !report.stopReason && !state.stop && !state.accountChanged &&
+        state.signinVideoId == null && !held;
+      if (completedNormally) {
+        try { completionEndedAt = typeof performance !== 'undefined' && Number.isFinite(performance.now())
+          ? performance.now() : null; } catch (_) { completionEndedAt = null; }
+      }
       state.running = false;
       log('运行结束：' + (report.ok ? '正常' : '异常') + (report.stopReason ? ' · ' + report.stopReason : '') +
         ' · 步骤 ' + report.steps.length + ' · 奖励 ' + report.rewards.length + ' 条');
-      if (mode !== 'readonly' && startCoin != null) {
+      if (mode !== 'readonly' && (startCoin != null || completedNormally)) {
         try {
           const h1 = await home();
           const endCoin = h1 && h1.data && h1.data.coinBalance != null ? Number(h1.data.coinBalance) : null;
-          if (endCoin != null) {
-            const delta = endCoin - startCoin;
-            log('金币变化：' + startCoin + ' → ' + endCoin + '（' + (delta > 0 ? '+' : '') + delta + '）' +
-              (delta > 0 ? ' · 已到账' : ' · 无变化'));
+          if (Number.isFinite(endCoin)) {
+            if (!report.snapshot) report.snapshot = {};
+            report.snapshot.coinBalance = endCoin;
+            if (completedNormally && Number.isSafeInteger(endCoin) && endCoin >= 0) completedCoinBalance = endCoin;
+            if (startCoin != null) {
+              const delta = endCoin - startCoin;
+              log('金币变化：' + startCoin + ' → ' + endCoin + '（' + (delta > 0 ? '+' : '') + delta + '）' +
+                (delta > 0 ? ' · 已到账' : ' · 无变化'));
+            }
+            try { panelRenderStatus(); } catch (_) {}
           }
         } catch (_) {}
+      }
+      if (completedNormally) {
+        try { welfareCompletion.complete(completionRun, completedCoinBalance, completionEndedAt); } catch (_) {}
       }
       try { window.__welfareReport = report; } catch (_) {}
     }
@@ -2546,6 +2656,7 @@
         box.addEventListener(evt, e => e.stopPropagation());
       });
       document.body.appendChild(box);
+      welfareCompletion.mount(box);
       log('面板已挂载');
       panelRenderModules();
       panelRenderStatus();

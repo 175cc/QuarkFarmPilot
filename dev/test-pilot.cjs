@@ -22,7 +22,7 @@ const videoTask = () => ({id: videoId, name: '看视频', event: 'quark_motivati
 let videoProgress = 0, videoCompletes = 0, appSettled = false;
 
 function build(withSign = false, opts = {}) {
-  const page = setup(withSign);
+  const page = setup(withSign, opts);
   page.window.ucapi = {invoke(name) {
     if (name === 'biz.ucparams') return {ut: 'FAKE_UT%2F1'};
     if (name === 'spam.sign') return {output_text: 'SIG'};
@@ -67,6 +67,14 @@ function build(withSign = false, opts = {}) {
         activityData: {tomorrowGift: {todayReceived: true, pointAmount: 1000}}})};
     }
     if (path === '/task/querySignIn') return {ok: true, status: 200, url, json: async () => ok({todayCompleted: true})};
+    if (path === '/manureHis') {
+      const now = Date.now(), yesterday = now - 86400000;
+      return {ok: true, status: 200, url, json: async () => ({success: true, code: 'OK', data: [
+        {createTime: now, detail: '+1500', title: '任务奖励'},
+        {createTime: now, detail: '+300', title: '签到'},
+        {createTime: now, detail: '-600', title: '施肥5次'},
+        {createTime: yesterday, detail: '+9999', title: '任务奖励'}]})};
+    }
     if (path === '/task/queryTaskList') {
       const rows = [videoTask(),
         gameSettled ? {...gameTask, state: 2, progress: 1} : gameTask,
@@ -76,7 +84,7 @@ function build(withSign = false, opts = {}) {
     throw Error('unexpected route ' + path);
   });
   return {
-    page, ui, calls, bodies,
+    page, ui, session: page.session, calls, bodies,
     pilotBtn: ui.panel.children[1].children[0],
     pilotStopBtn: ui.panel.children[1].children[1],
     pilotResult: ui.panel.children[2],
@@ -100,6 +108,17 @@ async function drive(t, rounds = 400) {
   assert.equal(full.posts('/watering').length, 0, '全自动全程不发起任何施肥请求');
   assert.match(full.pilotResult.textContent, /全自动结束/);
   assert.match(full.pilotResult.textContent, /广告：/);
+  const farmNotice = full.ui.root.getAttribute('data-qfp-auto-done');
+  assert.match(farmNotice, /^[0-9a-f]{24}:(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/);
+  assert.match(farmNotice, /^.{12}1/);
+  assert.equal(farmNotice.split(':')[2], '1800', 'today fertilizer total (only positive entries of today) travels with the receipt');
+  const restoredFarm = build(false, {session: full.session});
+  assert.equal(restoredFarm.ui.root.getAttribute('data-qfp-auto-done'), farmNotice, 'pending notice survives the normal page refresh');
+  const expiredSession = new Map(full.session);
+  const farmRows = JSON.parse(expiredSession.get('qfp_farm_auto_done_v1'));
+  farmRows[0][0] -= 121000; expiredSession.set('qfp_farm_auto_done_v1', JSON.stringify(farmRows));
+  const expiredFarm = build(false, {session: expiredSession});
+  assert.equal(expiredFarm.ui.root.getAttribute('data-qfp-auto-done'), '', 'expired receipts are not replayed');
 
   const halt = build();
   trustedClick(halt.pilotBtn);
@@ -108,6 +127,7 @@ async function drive(t, rounds = 400) {
   await drive(halt, 40);
   assert.equal(halt.posts('/watering').length, 0, '全自动全程不发起任何施肥请求');
   assert.match(halt.pilotResult.textContent, /停止/);
+  assert.equal(halt.ui.root.getAttribute('data-qfp-auto-done'), '', 'stopped farm run emits no completion receipt');
 
   // 第 2 轮开始前检测到当日无活可干（任务已结算 + 肥料已不够再施一次）→ 不跑后续轮，自动关防熄屏。
   const idle = build(false, {homeStart: 300});

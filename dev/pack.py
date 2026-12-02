@@ -12,7 +12,10 @@ TYPE_INT_BOOLEAN = 0x12
 RES_ATTRS = [
     ("label", 0x01010001, TYPE_STRING),
     ("name", 0x01010003, TYPE_STRING),
+    ("exported", 0x01010010, TYPE_INT_BOOLEAN),
+    ("authorities", 0x01010018, TYPE_STRING),
     ("description", 0x01010020, TYPE_STRING),
+    ("path", 0x0101002a, TYPE_STRING),
     ("minSdkVersion", 0x0101020c, TYPE_INT_DEC),
     ("versionCode", 0x0101021b, TYPE_INT_DEC),
     ("versionName", 0x0101021c, TYPE_STRING),
@@ -112,11 +115,27 @@ def manifest():
         S(name)
     body = build_ns_chunk(0x0100, "android", NS)
     body += build_start_tag("manifest", [("package", "io.eta.quarkfarm", False),
-        ("versionCode", 200, True), ("versionName", "0.2.0", True)])
+        ("versionCode", 202, True), ("versionName", "0.2.2-dev", True)])
     body += build_start_tag("uses-sdk", [("minSdkVersion", 24, True), ("targetSdkVersion", 34, True)])
     body += build_end_tag("uses-sdk")
+    for perm in ("android.permission.POST_NOTIFICATIONS", "android.permission.RECEIVE_BOOT_COMPLETED"):
+        body += build_start_tag("uses-permission", [("name", perm, True)]) + build_end_tag("uses-permission")
+    body += build_start_tag("queries", [])
+    body += build_start_tag("package", [("name", "com.quark.browser", True)]) + build_end_tag("package")
+    body += build_end_tag("queries")
     body += build_start_tag("application", [("label", "夸克芭芭农场助手", True),
         ("description", "仅在夸克芭芭农场显示状态及手动签到入口", True), ("allowBackup", 0, True)])
+    body += build_start_tag("provider", [("name", "io.eta.quarkfarm.DoneProvider", True),
+        ("exported", -1, True), ("authorities", "io.eta.quarkfarm.autodone", True)])
+    body += build_start_tag("grant-uri-permission", [("path", "/visibility", True)]) + build_end_tag("grant-uri-permission")
+    body += build_end_tag("provider")
+    body += build_start_tag("receiver", [("name", "io.eta.quarkfarm.DoneProvider$VisibilityReceiver", True), ("exported", 0, True)])
+    body += build_start_tag("intent-filter", [])
+    for action in ("android.intent.action.BOOT_COMPLETED", "android.intent.action.MY_PACKAGE_REPLACED"):
+        body += build_start_tag("action", [("name", action, True)]) + build_end_tag("action")
+    body += build_end_tag("intent-filter") + build_end_tag("receiver")
+    body += build_start_tag("receiver", [("name", "io.eta.quarkfarm.DoneProvider$CompletionRelay", True), ("exported", -1, True)])
+    body += build_end_tag("receiver")
     body += build_end_tag("application") + build_end_tag("manifest")
     body += build_ns_chunk(0x0101, "android", NS)
     ids = b"".join(u32(i) for _, i, _ in RES_ATTRS)

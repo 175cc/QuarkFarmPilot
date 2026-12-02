@@ -50,6 +50,7 @@ public final class Entry extends XposedModule {
     private volatile boolean bridgeInstalled;
     private static volatile boolean bridgeLogged;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final DoneTransport doneTransport = new DoneTransport();
 
     public static final class LogBridge {
         @android.webkit.JavascriptInterface
@@ -720,6 +721,9 @@ public final class Entry extends XposedModule {
                     log(Log.INFO, TAG, "farm panel ready");
                 }
             });
+            // Completion collection is independent of the original hooks, log and task pollers.
+            try { doneTransport.observe(view, eval, url); }
+            catch (RuntimeException | LinkageError ignored) { }
             if (isWelfare(current)) startWelfarePoller(view, eval);
             view.postDelayed(() -> {
                 try {

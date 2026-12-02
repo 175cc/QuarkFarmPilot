@@ -11,7 +11,7 @@ const instrumented = source.replace(marker, `
   const fixture = window.fixture, reply = data => ({success:true, code:'OK', data});
   identity = async () => (state.identity = {}); sameIdentity = async () => true;
   ledgerHas = () => false; ledgerMark = () => {}; dumpTasksDigest = () => {};
-  home = async () => reply({});
+  home = async () => reply({coinBalance: fixture.coinBalance});
   resource = async () => { fixture.reads++; return reply({content: fixture.groups}); };
   signinQuery = async () => fixture.badQuery ? {success:false,code:'READ_ERROR'} :
     reply({todaySigned:fixture.signed, videoTask:fixture.video});
@@ -103,14 +103,14 @@ function setup(storage = new Map()) {
     querySelectorAll:() => body.where(n => n.tag === 'button' || n.tag === 'a' || n.attrs.role === 'button')});
   const fixture = {reads:0, signs:0, groupCalls:0, unexpected:0, signed:false, entries:[],
     groups:[{attributes:{module_name:'测试分类'},taskList:[row(81101,'已达标',{progress:1}), row(81102,'未支持',{event:'ui_fixture'})]}],
-    video:row(81103,'签到视频任务')};
+    video:row(81103,'签到视频任务'), coinBalance:43210};
   const window = new Element('window'); window.fixture = fixture; window.top = window;
   const noNetwork = () => { fixture.unexpected++; throw Error('Network disabled in UI regression'); };
   const storageApi = {getItem:k => storage.get(k) ?? null, setItem:(k,v) => storage.set(k,String(v)), removeItem:k => storage.delete(k)};
-  Object.assign(window, {fetch:noNetwork, localStorage:storageApi});
+  Object.assign(window, {fetch:noNetwork, localStorage:storageApi, sessionStorage:storageApi});
   const location = new URL('https://b.quark.cn/apps/qk_rewards_center/routes/home');
   const noop = () => {}, noTimer = () => 1;
-  const ctx = {window, document, location, localStorage:storageApi, URL, URLSearchParams, fetch:noNetwork,
+  const ctx = {window, document, location, localStorage:storageApi, sessionStorage:storageApi, URL, URLSearchParams, fetch:noNetwork,
     console:{log:noop,warn:noop,error:noop}, setTimeout:noTimer, clearTimeout:noop, setInterval:noTimer,
     requestAnimationFrame:noTimer, cancelAnimationFrame:noop, clearInterval:noop, getComputedStyle:() => ({visibility:'visible'})};
   assert.equal(vm.runInNewContext(instrumented,ctx),'WFP_READY');
@@ -232,6 +232,18 @@ function setup(storage = new Map()) {
     assert.equal(x.fixture.signs,scenario==='already-signed'?0:1,scenario);
     const waiting = scenario==='pending' || scenario==='already-signed';
     assert.equal(x.api.state.signinVideoId,waiting?81103:null,scenario);
+    const welfareNotice = x.panel.getAttribute('data-qfp-auto-done');
+    const shouldNotify = scenario === 'unchecked' || scenario === 'completed';
+    if (shouldNotify) {
+      assert.match(welfareNotice, /^[0-9a-f]{24}:(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/);
+      assert.match(welfareNotice, /^.{12}2/);
+      assert.equal(welfareNotice.split(':')[2], '43210', 'refreshed panel coin balance travels with the receipt');
+      const restored = setup(x.storage);
+      assert.equal(restored.panel.getAttribute('data-qfp-auto-done'), welfareNotice, 'welfare receipt survives reinjection');
+      const expired = new Map(x.storage), rows = JSON.parse(expired.get('wfp_auto_done_v1'));
+      rows[0][0] -= 121000; expired.set('wfp_auto_done_v1', JSON.stringify(rows));
+      assert.equal(setup(expired).panel.getAttribute('data-qfp-auto-done'), '', 'expired welfare receipt is dropped');
+    } else assert.equal(welfareNotice, '', scenario + ' must not emit completion');
     assert.equal(original.clicks,0,'automatic run never opens a player in the background');
     if (scenario==='account-change') assert.equal(x.api.state.report.stopReason,'ACCOUNT_CHANGED');
     if (scenario==='declined') assert.equal(x.api.state.report.ok,false);
