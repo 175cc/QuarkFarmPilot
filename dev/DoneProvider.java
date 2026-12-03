@@ -47,6 +47,13 @@ public final class DoneProvider extends ContentProvider {
     private static final Object VISIBILITY_LOCK = new Object();
     private static final String VISIBILITY_URI = "content://io.eta.quarkfarm.autodone/visibility";
 
+    private static void debugFinish(String message) {
+        try {
+            Class<?> entry = Class.forName("io.eta.quarkfarm.Entry");
+            entry.getDeclaredMethod("fileLog", String.class).invoke(null, "[done] provider " + message);
+        } catch (Throwable ignored) { }
+    }
+
     private enum HostVisibility {
         VISIBLE, NOT_VISIBLE, UNKNOWN;
 
@@ -111,6 +118,7 @@ public final class DoneProvider extends ContentProvider {
         }
         @Override public void onReceive(Context c, Intent intent) {
             if (intent == null || !isOrderedBroadcast() || !ACTION.equals(intent.getAction())) return;
+            debugFinish("relay receiver entered ordered=true");
             ComponentName dest = intent.getComponent();
             if (dest == null || !MODULE.equals(dest.getPackageName()) || !CompletionRelay.class.getName().equals(dest.getClassName())) return;
             // Do not read any input extras, URI, sender claims or pre-existing ordered result.
@@ -129,6 +137,7 @@ public final class DoneProvider extends ContentProvider {
                 // No endpoint: replace even a caller-seeded RESULT_OK with a clean failure.
             } finally { Binder.restoreCallingIdentity(identity); }
             setResult(result == null ? Activity.RESULT_CANCELED : Activity.RESULT_OK, null, result);
+            debugFinish("relay receiver endpoint=" + (result != null));
         }
     }
 
@@ -150,27 +159,41 @@ public final class DoneProvider extends ContentProvider {
             if (code == PING && (data.dataAvail() != 0 || data.hasFileDescriptors()))
                 throw new IllegalArgumentException("ping takes no arguments");
             int bit = 0;
+            String outcome = "uid_denied";
             final long identity = Binder.clearCallingIdentity();
             try {
                 // The original full-UID check runs as the module. Never call provider.call() as self.
                 boolean allowed = hostOrSelf(app, uid);
                 if (code == PING) bit = allowed ? 1 : 0;
-                else if (allowed && finishParcel(data)) bit = 1;
+                else if (allowed) {
+                    Bundle result = finishParcel(data);
+                    bit = result.getBoolean("ack") ? 1 : 0;
+                    outcome = result.getString("code", "unknown");
+                }
             } catch (IOException | ReflectiveOperationException | RuntimeException | LinkageError failure) {
-                // No authenticated caller or no confirmed completion: leave the bit clear.
+                outcome = failure.getClass().getSimpleName();
             } finally { Binder.restoreCallingIdentity(identity); }
             reply.writeNoException();
             if (code == PING) reply.writeInt(1); // protocol version
-            reply.writeInt(bit); return true;
+            reply.writeInt(bit);
+            if (code == FINISH) reply.writeString(outcome);
+            return true;
         }
-        private boolean finishParcel(Parcel data) throws IOException, ReflectiveOperationException {
+        private Bundle finishParcel(Parcel data) throws IOException, ReflectiveOperationException {
             // Bounded frame: flow + 24-hex runId + elapsedMs [+ dailyTotal].
-            if (data.hasFileDescriptors() || data.dataAvail() > 92) return false;
+            if (data.hasFileDescriptors() || data.dataAvail() > 92) return reply(false, "bad_frame");
             Flow flow = Flow.of(data.readString());
             String run = data.readString();
-            if (data.dataAvail() != Long.BYTES && data.dataAvail() != 2 * Long.BYTES) return false;
-            long elapsed = data.readLong(), daily = data.dataAvail() == Long.BYTES ? -1 : data.readLong();
-            return data.dataAvail() == 0 && finishChecked(app, flow, run, elapsed, daily).getBoolean("ack");
+            if (data.dataAvail() != Long.BYTES && data.dataAvail() != 2 * Long.BYTES) return reply(false, "bad_frame_longs");
+            long elapsed = data.readLong();
+            int remaining = data.dataAvail();
+            final long daily;
+            if (remaining == Long.BYTES) daily = data.readLong();
+            else if (remaining == 0) daily = -1; // Legacy frame without the optional daily total.
+            else return reply(false, "bad_frame_tail_" + remaining);
+            int tailBytes = data.dataAvail();
+            if (tailBytes != 0) return reply(false, "bad_frame_tail_" + tailBytes);
+            return finishChecked(app, flow, run, elapsed, daily);
         }
     }
 

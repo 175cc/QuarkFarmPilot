@@ -604,7 +604,7 @@ test('15 pilot explicitly nests sign/gift/advert/game successfully, but concurre
   assert.deepEqual(t.posts.map(c => [c.path, c.body.taskType || c.body.type || 'sign']),
     [[SIGN_POST, 'sign'], [GIFT_POST, 'TOMORROW_GIFT'], [TASK_POST, 'complete'], [TASK_POST, 'complete']]);
   assertCounts(t, 2, 400);
-  await t.page.advance(3000); assert.equal(t.reloads, 1, 'Positive control: a genuinely normal pilot finish reloads once');
+  await t.page.advance(7000); assert.equal(t.reloads, 1, 'Positive control: a genuinely normal pilot finish reloads once');
 });
 
 test('16 stopping while native credentials or prerequisite GET are pending sends zero and preserves cancellation', async () => {
@@ -721,7 +721,7 @@ test('20 ordinary SIGN_ERROR preserves three explicit signature probes; a later 
   assert.equal(accepted.posts.filter(c => c.path === SIGN_POST).length, 2);
   assert.equal(accepted.posts.filter(c => c.path === GIFT_POST).length, 1);
   assert.equal(taskPosts(accepted).length, 0); assert.equal(accepted.api.gainRead().total, 200);
-  await accepted.page.advance(3000); assert.equal(accepted.reloads, 1);
+  await accepted.page.advance(7000); assert.equal(accepted.reloads, 1);
 });
 
 test('21 gift child throw, unknown timeout and service limit fuse the pilot before advertising/game/app or next round', async () => {
@@ -887,7 +887,7 @@ test('29 ordinary NOT_BEGIN ends tomorrow-gift business once, not account-wide c
   assert.equal(t.posts.filter(c => c.path === GIFT_POST).length, 1);
   assertCounts(t, 2, 200); assert.equal(guard(t).cooldownUntil, 0);
   assert.equal(business(t).fault, null); assertIdle(t);
-  await t.page.advance(3000); assert.equal(t.reloads, 1);
+  await t.page.advance(7000); assert.equal(t.reloads, 1);
 });
 
 test('30 a successful in-flight sign or gift response is accounted once if the page becomes hidden', async () => {

@@ -99,6 +99,8 @@ async function drive(t, rounds = 400) {
 
 (async () => {
   const full = build(true);
+  let nativeWakeCount = 0;
+  full.page.window.QfpDone = {autoDone() { nativeWakeCount++; }};
   trustedClick(full.pilotBtn);
   await drive(full, 600);
   assert.equal(videoCompletes, 2, '广告/视频应按每日次数刷满 2 次');
@@ -109,6 +111,7 @@ async function drive(t, rounds = 400) {
   assert.match(full.pilotResult.textContent, /全自动结束/);
   assert.match(full.pilotResult.textContent, /广告：/);
   const farmNotice = full.ui.root.getAttribute('data-qfp-auto-done');
+  assert.equal(nativeWakeCount, 1, 'normal module completion immediately wakes the native notifier');
   assert.match(farmNotice, /^[0-9a-f]{24}:(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/);
   assert.match(farmNotice, /^.{12}1/);
   assert.equal(farmNotice.split(':')[2], '1800', 'today fertilizer total (only positive entries of today) travels with the receipt');

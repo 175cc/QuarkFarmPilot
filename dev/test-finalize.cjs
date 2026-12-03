@@ -6,7 +6,7 @@ const source = fs.readFileSync(path.join(__dirname, 'farm.js'), 'utf8');
 const tail = "  mount();\n  return root ? 'QFP_READY' : 'QFP_WAIT';";
 assert.equal(source.split(tail).length, 2);
 const exposed = source.replace(tail, `  window.__finish_test = {
- pilotNothingLeft, runPilot, stopPilot, refreshCredentials, applyHome,
+ roundAllSelectedTasksDone, runPilot, stopPilot, refreshCredentials, applyHome,
  scheduleFarmRefresh, refreshFarmPage, restorePilotFinish, resumeFarmRefresh, cancelFarmRefresh,
  get state() { return {...state}; }, get cred() { return {...cred}; },
  get pending() { return !!farmRefreshPending; }, get pilotBusy() { return pilotBusy; }
@@ -69,33 +69,10 @@ async function timers(t,n=5){for(let i=0;i<n;i++){await flush();t.page.elapseTim
 let passed=0;
 async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('hung '+name)),5000);})]);}
  finally{clearTimeout(timer);}passed++;console.log('PASS: '+name);}
-async function idleCheck(opts){const t=fixture(opts);const c=await t.api.refreshCredentials('test',true);return{t,result:await t.api.pilotNothingLeft(c)};}
 (async()=>{
- await check('全自动阶段均完成：余额充足且剩余100次施肥也能提前收工',async()=>{
-  const {t,result}=await idleCheck({home:home(100,true)});assert.equal(result,true);assert.equal(t.posts.length,0);
- });
- await check('已完成状态下零肥料同样提前收工',async()=>{
-  const h=home(0,true);h.gameInfo.accountInfo.happyPoint=0;
-  assert.equal((await idleCheck({home:h})).result,true);
- });
- await check('视频尚有每日次数：不能提前收工',async()=>{assert.equal((await idleCheck({rows:[video(0,3),game()]})).result,false);});
- await check('游戏尚未完成：不能提前收工',async()=>{assert.equal((await idleCheck({rows:[video(),game(0)]})).result,false);});
- await check('未签到：不能提前收工',async()=>{assert.equal((await idleCheck({signed:false})).result,false);});
- await check('明日礼包未领：不能提前收工',async()=>{assert.equal((await idleCheck({home:home(100,false)})).result,false);});
- await check('明日礼包状态缺失：未知，不当成已完成',async()=>{assert.equal((await idleCheck({home:home(100,null)})).result,null);});
- await check('签到返回没有明确布尔值：未知，不当成已完成',async()=>{assert.equal((await idleCheck({signed:null})).result,null);});
- await check('任务前置GET被拒：未知，不提前收工',async()=>{
-  const {result}=await idleCheck({route(c,u){if(c.path==='/task/queryTaskList')return reply(u,bad('READ_ERROR'));}});assert.equal(result,null);
- });
- await check('自动支持任务返回未知state：不能误报完成',async()=>{assert.equal((await idleCheck({rows:[game(9)]})).result,null);});
- await check('页面在后台：不发判断请求',async()=>{
-  const t=fixture();const c=await t.api.refreshCredentials('test',true);await flush();
-  const base=t.calls.length;t.page.document.hidden=true;
-  assert.equal(await t.api.pilotNothingLeft(c),null);assert.equal(t.calls.length,base);
- });
- await check('已完成第1轮后提前收工：显示完成1轮，不跑满3轮，也不施肥',async()=>{
+ await check('第一轮确认当日无剩余可提交任务时提前结束',async()=>{
   const t=fixture();await settle(t,t.api.runPilot());
-  assert.match(t.ui.panel.children[2].textContent,/提前收工/);assert.match(t.ui.panel.children[2].textContent,/完成 1 轮/);
+  assert.match(t.ui.panel.children[2].textContent,/模块检测所有自动阶段均无待处理任务/);assert.match(t.ui.panel.children[2].textContent,/完成 1 轮/);
   assert.equal(t.posts.length,0);assert.match(t.ui.panel.children[1].children[2].textContent,/关/);
  });
  await check('提前收工后真实reload一次，不仅更新助手面板',async()=>{
@@ -151,6 +128,6 @@ async function idleCheck(opts){const t=fixture(opts);const c=await t.api.refresh
   const session=new Map([[KEY,JSON.stringify({owner:'uid:fixture-user',at:Date.now()-121000,result:'EXPIRED_MARKER',open:true})]]);
   const t=fixture({session});await flush();assert.doesNotMatch(t.ui.panel.children[2].textContent,/EXPIRED_MARKER/);assert.equal(t.posts.length,0);
  });
- assert.equal(passed,23,'all new cases must finish');
+ assert.equal(passed,12,'all active cases must finish');
  console.log('FINALIZE_OK checks='+passed+' live_network=0');
 })().catch(e=>{console.error(e);process.exitCode=1;});

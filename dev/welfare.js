@@ -32,7 +32,14 @@
   if (window !== window.top) return 'WFP_SKIP_FRAME';
   if (!isWelfare()) return 'WFP_SKIP';
 
-  const VERSION = '0.5.62';
+  // onPageFinished may repeat in one document; reuse the existing task and receipt runtime.
+  const existingRuntime = window.__wfpRuntimeV1;
+  if (existingRuntime && existingRuntime.document === document && typeof existingRuntime.reuse === 'function') {
+    try { existingRuntime.reuse(); } catch (_) {}
+    return 'WFP_REUSED';
+  }
+
+  const VERSION = '0.5.63';
   const CORAL_HOST = 'https://coral2.quark.cn';
   const BAXIA_HOST = 'https://coral3.quark.cn';
   const API = '/quark/welfare/v5';
@@ -338,7 +345,7 @@
       } catch (_) { return null; }
     }
     function complete(run, amount, finishedAtMono) {
-      if (!run || run.published) return;
+      if (!run || run.published || !ensurePanelMounted()) return false;
       run.published = true;
       try {
         const wall = Date.now(), mono = monotonic();
@@ -353,9 +360,18 @@
         while (fifo.length > 8) seen.delete(fifo.shift()[1].slice(0, 24));
         display();
         try { sessionStorage.setItem(key, JSON.stringify(fifo)); } catch (_) {}
-      } catch (_) {}
+        let wake = 'unavailable';
+        try {
+          if (window.QfpDone && typeof window.QfpDone.autoDone === 'function') {
+            window.QfpDone.autoDone();
+            wake = 'called';
+          }
+        } catch (_) { wake = 'threw'; }
+        try { log('全自动完成回执已生成（DOM 已发布；native ACK 待确认；QfpDone=' + wake + '）'); } catch (_) {}
+        return true;
+      } catch (_) { return false; }
     }
-    return {mount(element) { host = element; restore(); display(); }, begin, complete};
+    return {mount(element) { host = element; restore(); display(); }, hostElement() { return host; }, begin, complete};
   }
   const welfareCompletion = completionSignals('wfp_auto_done_v1', '2');
 
@@ -1747,7 +1763,20 @@
         } catch (_) {}
       }
       if (completedNormally) {
-        try { welfareCompletion.complete(completionRun, completedCoinBalance, completionEndedAt); } catch (_) {}
+        let published = false;
+        try { published = welfareCompletion.complete(completionRun, completedCoinBalance, completionEndedAt) === true; } catch (_) {}
+        if (!published) log('全自动未生成完成回执：receipt_publish_failed');
+      } else if (mode === 'full') {
+        const reasons = [];
+        if (!completionRun) reasons.push('receipt_run_unavailable');
+        if (!fullReturned) reasons.push('full_not_returned');
+        if (report.ok !== true) reasons.push('report_not_ok');
+        if (report.stopReason) reasons.push('stop_reason');
+        if (state.stop) reasons.push('stopped');
+        if (state.accountChanged) reasons.push('account_changed');
+        if (state.signinVideoId != null) reasons.push('signin_pending');
+        if (report.heldTasks && Object.keys(report.heldTasks).length) reasons.push('held_tasks');
+        log('全自动未生成完成回执：' + (reasons.length ? reasons.join(',') : 'completion_gate'));
       }
       try { window.__welfareReport = report; } catch (_) {}
     }
@@ -1778,6 +1807,21 @@
   const PANEL_ID = 'wfp-panel';
   let panelLogEl = null, panelStatusEl = null, panelModulesEl = null;
   let panelTaskListEl = null, panelBtns = [], panelTaskBtns = [];
+  function ensurePanelMounted() {
+    if (!document.body) return false;
+    const current = document.getElementById(PANEL_ID);
+    const host = welfareCompletion.hostElement();
+    if (host && current === host) return true;
+    if (current && current !== host) return false;
+    if (host) {
+      document.body.appendChild(host);
+      welfareCompletion.mount(host);
+      panelRenderModules(); panelRenderStatus(); panelRenderTasks();
+      return document.getElementById(PANEL_ID) === host;
+    }
+    mountPanel();
+    return !!document.getElementById(PANEL_ID);
+  }
   // 防熄屏：JS 维护状态并把开关写进 URL hash（qfp-keep=1/0），
   // 由 Java 侧 startHashPoller 每 1.5 秒轮询后调 View.setKeepScreenOn（与芭芭农场同一通道）
   let keepScreenOn = 0;
@@ -2769,6 +2813,19 @@
       if (entryAutoEnabled && bootMode !== 'full') armEntryAuto();
     });
   }, 2500);
+  window.__wfpRuntimeV1 = {
+    document: document,
+    api: api,
+    state: state,
+    reuse: function () {
+      const host = welfareCompletion.hostElement();
+      const current = document.getElementById(PANEL_ID);
+      const detached = !!host && current !== host && !current;
+      const mounted = ensurePanelMounted();
+      if (detached && mounted) log('同document福利面板已重挂；任务与完成回执运行时保持不变');
+      return mounted;
+    }
+  };
   return 'WFP_READY';
 })();
 

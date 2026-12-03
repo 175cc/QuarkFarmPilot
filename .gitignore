@@ -4,6 +4,10 @@
 *.zip
 *.p12
 pc-build/libs/
+# 图标二进制保留在本地；文本源码、生成脚本和 SHA256SUMS 入库。
+dev/branding/*.jpg
+dev/branding/*.png
+dev/res/**/ic_launcher.png
 
 # 本地备份与临时文件（备份只留一份，由 .bak 机制管理，不进历史）
 *.bak

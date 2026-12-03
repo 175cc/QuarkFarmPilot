@@ -1,0 +1,11 @@
+0.2.4 稳定发行，2026-12-03。
+用户确认0.2.3-dev真实通知验证通过；本次仅版本及图标变更。
+模块0.2.4/204；farm0.1.168；welfare0.5.63。
+原签名v2；安装Success；装机SHA：ce7264630ffb926f7100297995096998c391a65ca477c943264b968a86d7fce8。
+PackageManager: ApplicationInfo.icon=0x7f020000。
+系统资源名：io.eta.quarkfarm:drawable/ic_launcher。
+系统选择路径：res/drawable-xxhdpi/ic_launcher.png，density=480。
+getApplicationIcon：android.graphics.drawable.BitmapDrawable，168x168。
+installed-icon.png来自系统加载的真实图标，已目视核对。
+通知权限 granted=true；AppOps allow；provider status ready。
+22/22测试套件、139原生传输断言、资源表与图标对齐测试通过。

@@ -1,8 +1,25 @@
-﻿import struct
+﻿import importlib.util
+import struct
+from pathlib import Path
 import zipfile
+
+
+BASE_DIR = Path(__file__).resolve().parent
+_ICON_RESOURCES_PATH = BASE_DIR / "icon_resources.py"
+_ICON_SPEC = importlib.util.spec_from_file_location("qfp_icon_resources", _ICON_RESOURCES_PATH)
+if _ICON_SPEC is None or _ICON_SPEC.loader is None:
+    raise ImportError(f"cannot load {_ICON_RESOURCES_PATH}")
+_ICON_RESOURCES = importlib.util.module_from_spec(_ICON_SPEC)
+_ICON_SPEC.loader.exec_module(_ICON_RESOURCES)
+
+MODULE_VERSION_CODE = 204
+MODULE_VERSION_NAME = "0.2.4"
+FARM_VERSION = "0.1.168"
+WELFARE_VERSION = "0.5.63"
 
 NS = "http://schemas.android.com/apk/res/android"
 
+TYPE_REFERENCE = 0x01
 TYPE_STRING = 0x03
 TYPE_INT_DEC = 0x10
 TYPE_INT_BOOLEAN = 0x12
@@ -11,6 +28,7 @@ TYPE_INT_BOOLEAN = 0x12
 # 顺序必须与字符串池里属性名的登记顺序完全一致
 RES_ATTRS = [
     ("label", 0x01010001, TYPE_STRING),
+    ("icon", 0x01010002, TYPE_REFERENCE),
     ("name", 0x01010003, TYPE_STRING),
     ("exported", 0x01010010, TYPE_INT_BOOLEAN),
     ("authorities", 0x01010018, TYPE_STRING),
@@ -115,7 +133,7 @@ def manifest():
         S(name)
     body = build_ns_chunk(0x0100, "android", NS)
     body += build_start_tag("manifest", [("package", "io.eta.quarkfarm", False),
-        ("versionCode", 202, True), ("versionName", "0.2.2-dev", True)])
+        ("versionCode", MODULE_VERSION_CODE, True), ("versionName", MODULE_VERSION_NAME, True)])
     body += build_start_tag("uses-sdk", [("minSdkVersion", 24, True), ("targetSdkVersion", 34, True)])
     body += build_end_tag("uses-sdk")
     for perm in ("android.permission.POST_NOTIFICATIONS", "android.permission.RECEIVE_BOOT_COMPLETED"):
@@ -124,6 +142,7 @@ def manifest():
     body += build_start_tag("package", [("name", "com.quark.browser", True)]) + build_end_tag("package")
     body += build_end_tag("queries")
     body += build_start_tag("application", [("label", "夸克芭芭农场助手", True),
+        ("icon", _ICON_RESOURCES.ICON_RESOURCE_ID, True),
         ("description", "仅在夸克芭芭农场显示状态及手动签到入口", True), ("allowBackup", 0, True)])
     body += build_start_tag("provider", [("name", "io.eta.quarkfarm.DoneProvider", True),
         ("exported", -1, True), ("authorities", "io.eta.quarkfarm.autodone", True)])
@@ -135,24 +154,84 @@ def manifest():
         body += build_start_tag("action", [("name", action, True)]) + build_end_tag("action")
     body += build_end_tag("intent-filter") + build_end_tag("receiver")
     body += build_start_tag("receiver", [("name", "io.eta.quarkfarm.DoneProvider$CompletionRelay", True), ("exported", -1, True)])
-    body += build_end_tag("receiver")
+    body += build_start_tag("intent-filter", [])
+    body += build_start_tag("action", [("name", "io.eta.quarkfarm.action.AUTO_DONE_BIND", True)]) + build_end_tag("action")
+    body += build_end_tag("intent-filter") + build_end_tag("receiver")
     body += build_end_tag("application") + build_end_tag("manifest")
     body += build_ns_chunk(0x0101, "android", NS)
     ids = b"".join(u32(i) for _, i, _ in RES_ATTRS)
     content = build_pool(strings) + u16(0x0180) + u16(8) + u32(8+len(ids)) + ids + body
     return u16(3) + u16(8) + u32(8+len(content)) + content
 
+
+def _require_source_version(raw, marker, name):
+    marker = marker.encode("utf-8")
+    count = raw.count(marker)
+    if count != 1:
+        raise ValueError(
+            f"{name}: source must contain exactly one stable version marker "
+            f"{marker.decode('utf-8')!r}; found {count}"
+        )
+
+
+def asset_bytes(name):
+    """Read an asset byte-for-byte; stable versions belong to the JS sources."""
+    raw = (BASE_DIR / name).read_bytes()
+    if name == "farm.js":
+        _require_source_version(raw, f"v{FARM_VERSION}", name)
+    elif name == "welfare.js":
+        _require_source_version(raw, f"const VERSION = '{WELFARE_VERSION}';", name)
+    return raw
+
+
+def _aligned_extra(offset, filename):
+    """Return a ZIP extra field that aligns the following file data to 4 bytes."""
+    name_len = len(filename.encode("utf-8"))
+    # Local-file header = 30 bytes + name + (field header 4 + padding).
+    padding = (-(offset + 30 + name_len + 4)) % 4
+    return struct.pack("<HH", 0xD935, padding) + (b"\0" * padding)
+
+
+def _writestr_stored_aligned(apk, filename, data):
+    info = zipfile.ZipInfo(filename)
+    info.compress_type = zipfile.ZIP_STORED
+    info.extra = _aligned_extra(apk.fp.tell(), filename)
+    apk.writestr(info, data)
+
+
+def _required_icon_files():
+    files = [BASE_DIR / relative for relative in _ICON_RESOURCES.ICON_FILES]
+    missing = [str(path) for path in files if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            "cannot build APK: all five launcher PNGs are required; missing: "
+            + ", ".join(missing)
+        )
+    return files
+
+
+def pack_apk(dex_path, output_path):
+    """Forward-build the APK and fail before opening it if any icon is absent."""
+    icon_files = _required_icon_files()
+    farm_js = asset_bytes("farm.js")
+    welfare_js = asset_bytes("welfare.js")
+    with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as apk:
+        apk.writestr("AndroidManifest.xml", manifest())
+        _writestr_stored_aligned(apk, "resources.arsc", _ICON_RESOURCES.build_arsc())
+        apk.write(dex_path, "classes.dex")
+        apk.writestr("assets/farm.js", farm_js)
+        apk.writestr("assets/welfare.js", welfare_js)
+        apk.write(BASE_DIR / "manure.js", "assets/manure.js")
+        for relative, source in zip(_ICON_RESOURCES.ICON_FILES, icon_files):
+            apk.write(source, relative)
+        for name, text in {
+            "java_init.list": "io.eta.quarkfarm.Entry\n",
+            "scope.list": "com.quark.browser\n",
+            "module.prop": "minApiVersion=101\ntargetApiVersion=102\nstaticScope=true\nexceptionMode=protective\n"
+        }.items():
+            apk.writestr("META-INF/xposed/" + name, text)
+
+
 if __name__ == '__main__':
     import sys
-    with zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED) as apk:
-        apk.writestr('AndroidManifest.xml', manifest())
-        apk.write(sys.argv[1], 'classes.dex')
-        apk.write('farm.js', 'assets/farm.js')
-        apk.write('welfare.js', 'assets/welfare.js')
-        apk.write('manure.js', 'assets/manure.js')
-        for name, text in {
-            'java_init.list': 'io.eta.quarkfarm.Entry\n',
-            'scope.list': 'com.quark.browser\n',
-            'module.prop': 'minApiVersion=101\ntargetApiVersion=102\nstaticScope=true\nexceptionMode=protective\n'
-        }.items():
-            apk.writestr('META-INF/xposed/' + name, text)
+    pack_apk(sys.argv[1], sys.argv[2])

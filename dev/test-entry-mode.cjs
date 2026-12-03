@@ -20,7 +20,7 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
  });
  await check('手动模式点击全自动可一键执行，仍不施肥',async()=>{
   const t=manual({signed:false});await flush();trustedClick(t.ui.panel.children[1].children[0]);await flush(16);
-  assert.equal(t.pilotCalls,1);await t.page.advance(110000);assert.equal(t.reloads,1);
+  assert.equal(t.pilotCalls,1);await t.page.advance(260000);assert.equal(t.reloads,1);
   assert.equal(t.posts.filter(x=>x.path==='/watering').length,0);assert.equal(t.api.enabled,false);
  });
  await check('点击开关启用：保存1，重新等满8秒启动',async()=>{
@@ -84,7 +84,7 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
  await check('已经开始全自动后关闭开关只影响后续启动，不强制中断当前任务',async()=>{
   const t=fixture({signed:false});await flush();await t.page.advance(8000);assert.equal(t.api.busy,true);assert.equal(t.pilotCalls,1);
   trustedClick(button(t));assert.equal(t.api.enabled,false);assert.equal(t.api.busy,true);
-  await t.page.advance(110000);assert.equal(t.pilotCalls,1);assert.equal(t.reloads,1);
+  await t.page.advance(260000);assert.equal(t.pilotCalls,1);assert.equal(t.reloads,1);
   assert.match(t.ui.panel.children[2].textContent,/全自动结束/);
  });
  await check('手动任务正在执行时开启：保存选择，但不叠加8秒并发执行',async()=>{

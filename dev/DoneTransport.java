@@ -32,6 +32,9 @@ import java.util.regex.Pattern;
 
 /** Independent, read-only completion heartbeat; never injects assets or changes task state. */
 final class DoneTransport {
+    private static void debugLog(String message) {
+        try { Entry.fileLog(message); } catch (Throwable ignored) { }
+    }
     private static final long POLL_MS = 1500L, READ_TIMEOUT_MS = 5000L;
     private static final int FIFO_SIZE = 8, MAX_FIFO_CHARS = FIFO_SIZE * (24 + 1 + 8 + 1 + 16) + FIFO_SIZE - 1;
     private static final String ITEM = "[0-9a-f]{24}:[0-9]{1,8}:(?:-1|0|[1-9][0-9]{0,15})", FIFO = ITEM + "(?:," + ITEM + "){0,7}";
@@ -76,7 +79,25 @@ final class DoneTransport {
             sessions.put(view, session);
             view.addOnAttachStateChangeListener(session);
             if (!view.postDelayed(session, POLL_MS)) session.stop(view);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { }
+            else debugLog("[done] collector armed page=" + page.name().toLowerCase(java.util.Locale.ROOT));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            debugLog("[done] collector arm failed=" + failure.getClass().getSimpleName());
+        }
+    }
+
+// Immediate wake-up from injected completion bridge; guarded DOM reader remains authoritative.
+    boolean requestScan(View view) {
+        if (view == null) return false;
+        Session session = sessions.get(view);
+        if (session == null || session.closed) return false;
+        try {
+            if (!session.current(view) || !session.foreground(view)) return false;
+            session.readDone(view);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            debugLog("[done] wake scan failed=" + failure.getClass().getSimpleName());
+            return false;
+        }
     }
 
     // Native and renderer checks agree, including top frame, exact authority and the welfare path prefix.
@@ -102,22 +123,24 @@ final class DoneTransport {
                     + "return typeof s==='string'&&s.length<=" + MAX_FIFO_CHARS + "&&/^" + FIFO + "$/.test(s)?s:null;");
         }
 
-        void accept(View view, String value) {
+        boolean accept(View view, String value) {
             // evaluateJavascript returns JSON, not a raw string. Reject a malformed snapshot as a whole.
-            if (!QUOTED_FIFO.matcher(value).matches()) return;
+            if (!QUOTED_FIFO.matcher(value).matches()) { debugLog("[done] receipt invalid/empty"); return false; }
             String[] items = value.substring(1, value.length() - 1).split(",");
             long[] elapsed = new long[items.length], daily = new long[items.length];
             for (int i = 0; i < items.length; i++) {
                 int separator = items[i].indexOf(':', 25);
-                if (separator < 0) return;
+                if (separator < 0) return false;
                 elapsed[i] = Long.parseLong(items[i].substring(25, separator));
                 daily[i] = Long.parseLong(items[i].substring(separator + 1));
-                if (elapsed[i] > 86400000L || daily[i] < -1 || daily[i] > 0x38D7EA4C68000L) return;
+                if (elapsed[i] > 86400000L || daily[i] < -1 || daily[i] > 0x38D7EA4C68000L) return false;
             }
             Context context = view.getContext();
             Context app = context == null ? null : context.getApplicationContext();
-            if (app == null) return;
+            if (app == null) return false;
             for (int i = 0; i < items.length; i++) offer(app, items[i].substring(0, 24), elapsed[i], daily[i]);
+            debugLog("[done] receipt accepted page=" + kind + " count=" + items.length);
+            return true;
         }
 
         private synchronized void offer(Context app, String id, long elapsed, long daily) {
@@ -129,6 +152,7 @@ final class DoneTransport {
 
         private void deliver(Context app, String id, long elapsed, long daily) {
             boolean ok = false;
+            String outcome = "exception";
             try {
                 Bundle data = new Bundle(); data.putString("runId", id); data.putLong("elapsedMs", elapsed); data.putLong("dailyTotal", daily);
                 ContentResolver resolver = app.getContentResolver();
@@ -137,16 +161,27 @@ final class DoneTransport {
                 try {
                     reply = resolver.call(dest, "finish", kind, data);
                 } catch (SecurityException inaccessible) {
+                    debugLog("[done] provider call security=" + String.valueOf(inaccessible.getMessage()));
                     reply = null;
                 } catch (IllegalArgumentException ambiguous) {
                     if (!providerUnavailable(resolver, dest)) throw ambiguous;
+                    debugLog("[done] provider unavailable; try relay");
                     reply = null;
                 }
                 // A non-null business reply is final for this attempt, including permission denial / pending.
-                ok = reply != null ? acknowledged(reply) : finishViaRelay(app, kind, id, elapsed, daily);
-            } catch (ReflectiveOperationException | RemoteException | RuntimeException | LinkageError ignored) {
+                if (reply != null) {
+                    outcome = reply.getString("code", "unknown");
+                    ok = acknowledged(reply);
+                } else {
+                    outcome = "relay";
+                    ok = finishViaRelay(app, kind, id, elapsed, daily);
+                }
+            } catch (ReflectiveOperationException | RemoteException | RuntimeException | LinkageError failure) {
+                outcome = failure.getClass().getSimpleName();
+                debugLog("[done] delivery error=" + outcome);
                 // No ACK: retry only on a later eligible heartbeat, never on the UI thread.
             } finally {
+                debugLog("[done] delivery flow=" + kind + " ack=" + ok + " code=" + outcome);
                 synchronized (this) {
                     history.put(id, ok ? Long.MAX_VALUE : SystemClock.elapsedRealtime() + 10000L);
                     if (history.size() > 128) history.remove(history.keySet().iterator().next());
@@ -172,8 +207,9 @@ final class DoneTransport {
     private static final class RelayResult extends BroadcastReceiver {
         final CountDownLatch ready = new CountDownLatch(1);
         Bundle extras;
+        int resultCode;
         @Override public void onReceive(Context context, Intent intent) {
-            try { if (getResultCode() == -1) extras = getResultExtras(false); }
+            try { resultCode = getResultCode(); if (resultCode == -1) extras = getResultExtras(false); }
             catch (RuntimeException | LinkageError ignored) { }
             finally { ready.countDown(); }
         }
@@ -186,29 +222,49 @@ final class DoneTransport {
         Intent intent = new Intent("io.eta.quarkfarm.action.AUTO_DONE_BIND")
                 .setComponent(new ComponentName("io.eta.quarkfarm", "io.eta.quarkfarm.DoneProvider$CompletionRelay"))
                 .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+        debugLog("[done] relay send=" + intent);
         app.sendOrderedBroadcast(intent, null, finalReceiver, null, 0, null, null);
-        try { if (!finalReceiver.ready.await(2, TimeUnit.SECONDS)) return false; }
-        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return false; }
+        try { if (!finalReceiver.ready.await(2, TimeUnit.SECONDS)) { debugLog("[done] relay receiver timeout"); return false; } }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); debugLog("[done] relay interrupted"); return false; }
         Bundle extras = finalReceiver.extras;
-        if (extras == null) return false;
+        if (extras == null) { debugLog("[done] relay no endpoint result code=" + finalReceiver.resultCode); return false; }
+        extras.setClassLoader(null);
         extras.setClassLoader(null);
         Object value = Bundle.class.getMethod("getBinder", String.class).invoke(extras, "endpoint");
-        if (!(value instanceof IBinder)) return false;
+        if (!(value instanceof IBinder)) { debugLog("[done] relay missing binder endpoint"); return false; }
         IBinder endpoint = (IBinder) value;
-        if (!FINISH_DESCRIPTOR.equals(endpoint.getInterfaceDescriptor())) return false;
-        return relayCall(endpoint, RELAY_PING, null, null, 0L, 0L) && relayCall(endpoint, RELAY_FINISH, kind, id, elapsed, daily);
+        if (!FINISH_DESCRIPTOR.equals(endpoint.getInterfaceDescriptor())) { debugLog("[done] relay descriptor mismatch"); return false; }
+        boolean ping = relayPing(endpoint);
+        if (!ping) { debugLog("[done] relay ping rejected"); return false; }
+        String result = relayFinish(endpoint, kind, id, elapsed, daily);
+        boolean finished = result != null && result.startsWith("ack:");
+        debugLog("[done] relay finish result=" + (result == null ? "protocol_error" : result));
+        return finished;
     }
 
     private static final int RELAY_PING = 1, RELAY_FINISH = 2;
-    private static boolean relayCall(IBinder endpoint, int code, String kind, String id, long elapsed, long daily) throws RemoteException {
+    private static boolean relayPing(IBinder endpoint) throws RemoteException {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(FINISH_DESCRIPTOR);
-            if (code == RELAY_FINISH) { data.writeString(kind); data.writeString(id); data.writeLong(elapsed); data.writeLong(daily); }
-            if (!endpoint.transact(code, data, reply, 0) || reply.hasFileDescriptors() || reply.dataAvail() < Integer.BYTES) return false;
+            if (!endpoint.transact(RELAY_PING, data, reply, 0) || reply.hasFileDescriptors() || reply.dataAvail() < 2 * Integer.BYTES) return false;
             reply.readException();
-            if (code == RELAY_PING && (reply.dataAvail() != 2 * Integer.BYTES || reply.readInt() != 1)) return false;
-            return reply.dataAvail() == Integer.BYTES && reply.readInt() == 1;
+            return reply.dataAvail() == 2 * Integer.BYTES && reply.readInt() == 1 && reply.readInt() == 1;
+        } finally { reply.recycle(); data.recycle(); }
+    }
+    private static String relayFinish(IBinder endpoint, String kind, String id, long elapsed, long daily) throws RemoteException {
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(FINISH_DESCRIPTOR);
+            data.writeString(kind); data.writeString(id); data.writeLong(elapsed); data.writeLong(daily);
+            if (!endpoint.transact(RELAY_FINISH, data, reply, 0) || reply.hasFileDescriptors() || reply.dataAvail() < Integer.BYTES) return null;
+            reply.readException();
+            if (reply.dataAvail() == Integer.BYTES) return reply.readInt() == 1 ? "ack:legacy" : "nack:legacy";
+            if (reply.dataAvail() < Integer.BYTES) return null;
+            int bit = reply.readInt();
+            String reason = reply.readString();
+            if (reply.dataAvail() != 0) return null;
+            return (bit == 1 ? "ack:" : "nack:") + String.valueOf(reason);
         } finally { reply.recycle(); data.recycle(); }
     }
 
@@ -247,8 +303,13 @@ final class DoneTransport {
                 View live = ref.get();
                 if (live == null) return;
                 try {
-                    if (current(live) && foreground(live)) finish.accept(live, value);
-                } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { }
+                    if (current(live) && foreground(live)) {
+                        boolean accepted = finish.accept(live, value);
+                        if (accepted) debugLog("[done] receipt accepted page=" + page.name().toLowerCase(java.util.Locale.ROOT));
+                    }
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                    debugLog("[done] receipt read failed=" + failure.getClass().getSimpleName());
+                }
             });
         }
 
@@ -256,9 +317,11 @@ final class DoneTransport {
             View view = ref.get();
             if (view == null || closed) return;
             try {
-                if (!current(view)) { stop(view); return; }
+                if (!current(view)) { debugLog("[done] collector stopped: page changed/detached"); stop(view); return; }
                 readDone(view);
-            } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { reading = false; }
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                reading = false; debugLog("[done] poll error=" + failure.getClass().getSimpleName());
+            }
             if (!closed && !view.postDelayed(this, POLL_MS)) stop(view);
         }
 

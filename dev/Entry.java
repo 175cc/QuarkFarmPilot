@@ -59,7 +59,22 @@ public final class Entry extends XposedModule {
         }
     }
 
-    private static void fileLog(String message) {
+// Completion ping only wakes the native collector; guarded top-frame receipt is still checked.
+    public static final class DoneBridge {
+        private final java.lang.ref.WeakReference<View> view;
+        private final DoneTransport transport;
+        DoneBridge(View view, DoneTransport transport) {
+            this.view = new java.lang.ref.WeakReference<>(view); this.transport = transport;
+        }
+        @android.webkit.JavascriptInterface
+        public void autoDone() {
+            View live = view.get();
+            if (live == null) { fileLog("[done] bridge ping without WebView"); return; }
+            live.post(() -> fileLog("[done] bridge ping scan=" + transport.requestScan(live)));
+        }
+    }
+
+    static void fileLog(String message) {
         writeLog(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
                 .format(new java.util.Date()) + " " + message + "\n");
     }
@@ -193,6 +208,7 @@ public final class Entry extends XposedModule {
                     if (early != null && matches((String) c.getArg(1))) {
                         // 页面 JS 上下文建立前注册，Chromium/X5 才会把接口注入新上下文
                         addLogBridge(early, "Qfp");
+                        addDoneBridge(early, "QfpDone", doneTransport);
                     }
                     Object result = c.proceed();
                     View view = (View) c.getArg(0);
@@ -714,8 +730,11 @@ public final class Entry extends XposedModule {
                 startHashPoller(view, url, eval);
             }
             addLogBridge(view, "Qfp");
+            addDoneBridge(view, "QfpDone", doneTransport);
             eval.invoke(view, script, (ValueCallback<String>) value -> {
                 if (isWelfare(current) || isManure(current)) fileLog("inject result " + value);
+                // Reused welfare documents keep their existing state logger; do not multiply pollers.
+                if (isWelfare(current) && "\"WFP_READY\"".equals(value)) startWelfarePoller(view, eval);
                 if (!readyLogged && "\"QFP_READY\"".equals(value)) {
                     readyLogged = true;
                     log(Log.INFO, TAG, "farm panel ready");
@@ -724,7 +743,6 @@ public final class Entry extends XposedModule {
             // Completion collection is independent of the original hooks, log and task pollers.
             try { doneTransport.observe(view, eval, url); }
             catch (RuntimeException | LinkageError ignored) { }
-            if (isWelfare(current)) startWelfarePoller(view, eval);
             view.postDelayed(() -> {
                 try {
                     eval.invoke(view, "(function(){try{return 'qfp=' + (typeof window.Qfp)"
@@ -771,6 +789,16 @@ public final class Entry extends XposedModule {
 
     // 夸克用 X5 内核 com.uc.webview.export.WebView，强转 android.webkit.WebView 会 CCE，
     // 之前被 catch 吞掉，导致 window.Qfp 从未注册、JS 日志全空转。这里按真实类反射注册。
+    private static void addDoneBridge(View view, String name, DoneTransport transport) {
+        try {
+            Class<?> uc = Class.forName("com.uc.webview.export.WebView", false, view.getClass().getClassLoader());
+            uc.getMethod("addJavascriptInterface", Object.class, String.class)
+                    .invoke(view, new DoneBridge(view, transport), name);
+        } catch (Throwable t) {
+            fileLog("done bridge install failed: " + t.getClass().getSimpleName());
+        }
+    }
+
     private static void addLogBridge(View view, String name) {
         Object bridge = new LogBridge();
         try {

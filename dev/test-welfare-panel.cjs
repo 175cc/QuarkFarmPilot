@@ -62,7 +62,8 @@ const instrumented = source.replace(marker, `
       guard=savedGuard;ledgerMark=savedLedger;state.report=savedReport;state.stop=savedStop;
     }
   }
-  window.testPanel = {mountPanel, state, refreshTaskList, refreshSigninOnReturn, receiptFixture, wait:() => lastClick};
+  window.testPanel = {mountPanel, state, refreshTaskList, refreshSigninOnReturn, receiptFixture, wait:() => lastClick,
+    setHome:fn=>{home=fn;}, setBigAward:fn=>{runBigAward=fn;}, run:mode=>run(mode)};
 ${marker}`);
 
 class Element {
@@ -96,22 +97,25 @@ class Element {
 }
 const row = (id, name, extra = {}) => ({id, name, event:'quark_motivational_video', state:0,
   taskType:'everyday', progress:0, target:1, dayTimes:{progress:0,target:1}, ...extra});
-function setup(storage = new Map()) {
+function setup(storage = new Map(), options = {}) {
   const body = new Element('body'), document = new Element('document');
   Object.assign(document, {body, head:new Element('head'), hidden:false, createElement:t => new Element(t),
     getElementById:id => body.where(n => n.id === id)[0],
     querySelectorAll:() => body.where(n => n.tag === 'button' || n.tag === 'a' || n.attrs.role === 'button')});
   const fixture = {reads:0, signs:0, groupCalls:0, unexpected:0, signed:false, entries:[],
-    groups:[{attributes:{module_name:'测试分类'},taskList:[row(81101,'已达标',{progress:1}), row(81102,'未支持',{event:'ui_fixture'})]}],
+    bridgePings:0, groups:[{attributes:{module_name:'测试分类'},taskList:[row(81101,'已达标',{progress:1}), row(81102,'未支持',{event:'ui_fixture'})]}],
     video:row(81103,'签到视频任务'), coinBalance:43210};
   const window = new Element('window'); window.fixture = fixture; window.top = window;
+  if (options.bridge !== 'missing') window.QfpDone = {autoDone() { fixture.bridgePings++; if (options.bridge === 'throw') throw Error('bridge fixture'); }};
   const noNetwork = () => { fixture.unexpected++; throw Error('Network disabled in UI regression'); };
   const storageApi = {getItem:k => storage.get(k) ?? null, setItem:(k,v) => storage.set(k,String(v)), removeItem:k => storage.delete(k)};
   Object.assign(window, {fetch:noNetwork, localStorage:storageApi, sessionStorage:storageApi});
   const location = new URL('https://b.quark.cn/apps/qk_rewards_center/routes/home');
-  const noop = () => {}, noTimer = () => 1;
+  const noop = () => {}, noTimer = () => 1, timers = []; let nextTimer = 0;
+  const later = (fn, ms) => { const timer = {id:++nextTimer, fn, ms, active:true}; timers.push(timer); return timer.id; };
+  const cancel = id => { const timer = timers.find(t => t.id === id); if (timer) timer.active = false; };
   const ctx = {window, document, location, localStorage:storageApi, sessionStorage:storageApi, URL, URLSearchParams, fetch:noNetwork,
-    console:{log:noop,warn:noop,error:noop}, setTimeout:noTimer, clearTimeout:noop, setInterval:noTimer,
+    console:{log:noop,warn:noop,error:noop}, setTimeout:later, clearTimeout:cancel, setInterval:noTimer,
     requestAnimationFrame:noTimer, cancelAnimationFrame:noop, clearInterval:noop, getComputedStyle:() => ({visibility:'visible'})};
   assert.equal(vm.runInNewContext(instrumented,ctx),'WFP_READY');
   const api = window.testPanel; api.mountPanel();
@@ -135,7 +139,8 @@ function setup(storage = new Map()) {
     assert.equal(group('模块完成度').children.at(-1).textContent, done+'/'+total);
     if (api.state.report?.snapshot) assert.equal(api.state.report.snapshot.videoTasks,total-done);
   }
-  return {api, fixture, panel, storage, original, check, click, button, byClass, group, progress};
+  return {api, fixture, panel, storage, original, check, click, button, byClass, group, progress,
+    window, document, timers, reinject:() => vm.runInNewContext(source,ctx)};
 }
 
 (async () => {
@@ -217,11 +222,12 @@ function setup(storage = new Map()) {
     if (scenario==='unconfirmed') assert.equal(x.api.state.report.ok,false);
   }
   console.log('PASS guards: unchecked, complete, rejected, stopped, read failure, ambiguous/missing/wrong original control');
-  for (const scenario of ['pending','already-signed','unchecked','completed','declined','account-change']) {
+  for (const scenario of ['pending','already-signed','unchecked','completed','declined','account-change','stopped']) {
     const x=setup();
     x.fixture.signed = scenario === 'already-signed';
     x.fixture.denySign = scenario === 'declined';
     x.fixture.changeOnSign = scenario === 'account-change';
+    x.fixture.stopOnSign = scenario === 'stopped';
     if (scenario === 'completed') x.fixture.video.state = 2;
     await x.click('刷新数据');
     if (scenario === 'unchecked') x.check('签到视频任务',false);
@@ -234,7 +240,9 @@ function setup(storage = new Map()) {
     assert.equal(x.api.state.signinVideoId,waiting?81103:null,scenario);
     const welfareNotice = x.panel.getAttribute('data-qfp-auto-done');
     const shouldNotify = scenario === 'unchecked' || scenario === 'completed';
+    assert.equal(x.fixture.bridgePings, shouldNotify ? 1 : 0, scenario + ' completion bridge wake count');
     if (shouldNotify) {
+      assert.ok(x.api.state.logs.some(line=>line.includes('全自动完成回执已生成（DOM 已发布；native ACK 待确认；QfpDone=called）')),scenario+' explicit full receipt log');
       assert.match(welfareNotice, /^[0-9a-f]{24}:(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/);
       assert.match(welfareNotice, /^.{12}2/);
       assert.equal(welfareNotice.split(':')[2], '43210', 'refreshed panel coin balance travels with the receipt');
@@ -246,10 +254,82 @@ function setup(storage = new Map()) {
     } else assert.equal(welfareNotice, '', scenario + ' must not emit completion');
     assert.equal(original.clicks,0,'automatic run never opens a player in the background');
     if (scenario==='account-change') assert.equal(x.api.state.report.stopReason,'ACCOUNT_CHANGED');
+    if (scenario==='stopped') {
+      assert.equal(x.api.state.report.stopReason,'USER_STOP');
+      assert.ok(x.api.state.logs.some(line=>line.includes('全自动未生成完成回执：') && line.includes('stopped')));
+    }
+    if (scenario==='pending' || scenario==='already-signed')
+      assert.ok(x.api.state.logs.some(line=>line.includes('全自动未生成完成回执：') && line.includes('signin_pending')));
     if (scenario==='declined') assert.equal(x.api.state.report.ok,false);
     assert.equal(x.fixture.unexpected,0,scenario);
   }
   console.log('PASS full: same sign-group entry, one daily check-in, selected pending video only, account change stops before video');
+
+  // Bridge wake-up is best-effort; the DOM receipt remains the transport source of truth.
+  for (const bridge of ['missing','throw']) {
+    const x=setup(new Map(),{bridge}); x.fixture.signed=true; x.fixture.video.state=2;
+    await x.click('全自动（最多 3 轮）');
+    assert.match(x.panel.getAttribute('data-qfp-auto-done'),/^[0-9a-f]{24}:/,bridge+' DOM receipt');
+    assert.equal(x.fixture.bridgePings,bridge==='throw'?1:0,bridge);
+    assert.ok(x.api.state.logs.some(line=>line.includes('DOM 已发布；native ACK 待确认') && line.includes('QfpDone='+(bridge==='throw'?'threw':'unavailable'))),bridge+' diagnostic');
+    assert.equal(x.fixture.unexpected,0);
+  }
+  console.log('PASS completion wake: missing/throwing QfpDone preserves DOM receipt and reports DOM-only status');
+
+  {
+    const x=setup(); x.fixture.signed=true; x.fixture.video.state=2;
+    x.api.setBigAward(async report=>{ report.heldTasks=Object.assign(Object.create(null),{81501:'奖励未确认'}); });
+    await x.click('全自动（最多 3 轮）');
+    assert.equal(x.api.state.report.ok,true);
+    assert.equal(x.panel.getAttribute('data-qfp-auto-done'),'');
+    assert.equal(x.fixture.bridgePings,0);
+    assert.ok(x.api.state.logs.some(line=>line.includes('全自动未生成完成回执：held_tasks')));
+  }
+  console.log('PASS held gate: held full run emits a blocking-reason log and no DOM receipt or bridge ping');
+
+  {
+    const storage=new Map([['wfp_entry_auto_enabled_v1','1']]);
+    const x=setup(storage);
+    const active=ms=>x.timers.filter(t=>t.active&&t.ms===ms).length;
+    assert.equal(active(2500),1,'one boot callback scheduled');
+    assert.equal(x.reinject(),'WFP_REUSED'); assert.equal(x.reinject(),'WFP_REUSED');
+    assert.equal(active(2500),1,'same-document injection does not schedule a second boot');
+    const boot=x.timers.find(t=>t.active&&t.ms===2500); boot.active=false; boot.fn();
+    for(let i=0;i<80;i++) await Promise.resolve();
+    assert.equal(active(8000),1,'one entry-auto timer is armed by the one boot');
+    x.reinject(); assert.equal(active(8000),1,'same-document reinjection does not arm entry-auto again');
+    assert.equal(x.fixture.unexpected,0);
+  }
+  console.log('PASS boot idempotence: repeated same-document injection leaves one boot and one entry-auto timer');
+
+  {
+    const x=setup(new Map([['wfp_entry_auto_enabled_v1','1']]));
+    x.fixture.signed=true; x.fixture.video.state=2;
+    const api=x.window.__welfare, runtime=x.window.__wfpRuntimeV1, panel=x.panel;
+    let homeCalls=0, releaseHome;
+    x.api.setHome(()=>{ homeCalls++; return homeCalls===1 ? new Promise(resolve=>{releaseHome=resolve;}) : Promise.resolve({success:true,code:'OK',data:{coinBalance:43210}}); });
+    const first=api.run('full');
+    for(let i=0;i<30&&!releaseHome;i++) await Promise.resolve();
+    assert.equal(typeof releaseHome,'function'); assert.equal(x.api.state.running,true);
+    assert.equal(x.reinject(),'WFP_REUSED');
+    assert.equal(x.window.__welfare,api); assert.equal(x.window.__wfpRuntimeV1,runtime);
+    assert.equal(x.document.getElementById('wfp-panel'),panel);
+    x.document.body.removeChild(panel);
+    assert.equal(x.reinject(),'WFP_REUSED');
+    assert.equal(x.document.getElementById('wfp-panel'),panel,'same panel node is reattached');
+    const sameRun=await api.run('full');
+    assert.equal(sameRun,api.report,'re-entry observes the existing run instead of replacing it');
+    assert.equal(homeCalls,1,'duplicate injection/run did not start another task flow');
+    releaseHome({success:true,code:'OK',data:{coinBalance:43210}}); await first;
+    const receipt=panel.getAttribute('data-qfp-auto-done');
+    assert.match(receipt,/^[0-9a-f]{24}:/); assert.equal(x.fixture.bridgePings,1);
+    assert.equal(x.api.state.running,false); assert.equal(x.window.__welfare,api);
+    assert.equal(x.reinject(),'WFP_REUSED');
+    assert.equal(panel.getAttribute('data-qfp-auto-done'),receipt,'same runtime preserves the DOM receipt');
+    assert.equal(homeCalls>1,true); assert.equal(x.fixture.unexpected,0);
+  }
+  console.log('PASS same-document runtime: API/report/lock preserved, detached panel reattached, one run/ping and receipt retained');
+
   for (const kind of ['empty','zero','no-reply','unchecked','global-stop','valid']) {
     const x=setup(); const out=await x.api.receiptFixture(kind);
     const shouldHold=['empty','zero','no-reply'].includes(kind);

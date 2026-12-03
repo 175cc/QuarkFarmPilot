@@ -1,7 +1,7 @@
 #!/bin/sh
-# 一键回退到稳定版 0.2.0。
+# 一键回退到稳定版 0.2.4。
 #
-# 用途：后续开发版出现严重 bug 时，把手机上的模块换回已验证的 0.2.0。
+# 用途：后续开发版出现严重 bug 时，把手机上的模块换回已验证的 0.2.4。
 #
 # 用法（Android 侧 Shell 直接跑，不需要 git）：
 #   sh dev/rollback-stable.sh              只看会做什么（默认 dry-run）
@@ -18,10 +18,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-STABLE_TAG="stable-0.2.0"
-STABLE_APK="dist/QuarkFarmPilot-0.2.0.apk"
-STABLE_SHA256="d7df2dc1e77c6d7c9bd824641613a3cffe70d1af58d090fd7359a4263ffe0abc"
-STABLE_CODE="200"
+STABLE_TAG="stable-0.2.4"
+STABLE_APK="dist/QuarkFarmPilot-0.2.4.apk"
+STABLE_SHA256="ce7264630ffb926f7100297995096998c391a65ca477c943264b968a86d7fce8"
+STABLE_CODE="204"
 PKG="io.eta.quarkfarm"
 
 APPLY=0
@@ -72,7 +72,7 @@ if [ "$CUR_CODE" = "$STABLE_CODE" ]; then
         cp "$BASE" /data/local/tmp/qfp-stable-cur.apk 2>/dev/null || true
         CUR_SHA=$(sha256sum /data/local/tmp/qfp-stable-cur.apk 2>/dev/null | cut -d' ' -f1 || true)
         if [ "$CUR_SHA" = "$STABLE_SHA256" ]; then
-            say "装机已是稳定版 0.2.0 且 SHA 一致，无需回退。"
+            say "装机已是稳定版 0.2.4 且 SHA 一致，无需回退。"
             [ "$KEEP_SOURCE" = 0 ] && [ "$HAS_GIT" = 1 ] && say "（如需同时恢复源码：git checkout $STABLE_TAG -- dev/）"
             exit 0
         fi
@@ -114,7 +114,7 @@ fi
 
 # ---------- 6. 安装 ----------
 say "安装 $STABLE_APK …"
-TMP=/data/local/tmp/qfp-stable-0.2.0.apk
+TMP=/data/local/tmp/qfp-stable-0.2.4.apk
 cp "$STABLE_APK" "$TMP"
 INSTALLED=$(pm install -r -d "$TMP" 2>&1 | tail -1)
 [ "$INSTALLED" = "Success" ] || die "安装失败：$INSTALLED"
@@ -136,6 +136,6 @@ say "装机 base.apk SHA 与稳定版一致"
 
 # ---------- 8. 重启宿主 ----------
 am force-stop com.quark.browser
-say "已重启夸克（下次打开页面加载 0.2.0 模块）"
+say "已重启夸克（下次打开页面加载 0.2.4 模块）"
 say ""
-say "回退完成：稳定版 0.2.0 已就位。"
+say "回退完成：稳定版 0.2.4 已就位。"

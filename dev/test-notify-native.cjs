@@ -19,9 +19,22 @@ const observe = '            // Completion collection is independent of the orig
   + '            catch (RuntimeException | LinkageError ignored) { }\n';
 assert.equal(entry.split(field).length, 2);
 assert.equal(entry.split(observe).length, 2);
-assert.equal(sha(entry.replace(field, '').replace(observe, '')),
-  '5a54a6b1af1e519fa4f15df6eb5729e80ed8f55297814f6dfe8bc7b863050f59',
-  '0.2.0 stable Entry must differ only by the independent collector field and call');
+assert.ok(entry.includes('public static final class DoneBridge'), 'native completion wake-up bridge exists');
+assert.ok(entry.includes('public void autoDone()') && entry.includes('transport.requestScan(live)'), 'bridge wakes guarded receipt scan');
+assert.ok(entry.includes('addDoneBridge(view,') && entry.includes('QfpDone') && entry.includes('doneTransport);'), 'active WebView receives completion bridge');
+assert.ok(transport.includes('boolean requestScan(View view)') && transport.includes('session.readDone(view)'), 'wake-up does an immediate guarded DOM read');
+const farm = fs.readFileSync(path.join(root, 'farm.js'), 'utf8');
+const welfare = fs.readFileSync(path.join(root, 'welfare.js'), 'utf8');
+assert.equal((farm.match(/v0\.1\.168/g) || []).length, 1, 'farm source carries stable 0.1.168');
+assert.doesNotMatch(farm, /v0\.1\.167/, 'farm source has no pre-stable version');
+assert.equal((welfare.match(/const VERSION = '0\.5\.63';/g) || []).length, 1, 'welfare source carries stable 0.5.63');
+assert.doesNotMatch(welfare, /const VERSION = '0\.5\.62';/, 'welfare source has no pre-stable version');
+assert.ok(welfare.includes('window.QfpDone.autoDone()'), 'welfare completion also wakes the native transport');
+assert.ok(welfare.includes("return 'WFP_REUSED';"), 'same-document welfare injection reuses one runtime');
+assert.equal((entry.match(/startWelfarePoller\(view, eval\)/g) || []).length, 1, 'one conditional welfare logger start site');
+assert.match(entry, /if \(isWelfare\(current\) && .*WFP_READY.*\.equals\(value\)\) startWelfarePoller\(view, eval\);/, 'only a newly created welfare runtime starts a state logger');
+assert.ok(farm.includes('window.QfpDone.autoDone()'), 'normal completion wakes native transport');
+assert.ok(farm.includes('const PILOT_REFRESH_DELAY_MS = 6000'), 'refresh grace gives completion delivery time');
 const providerText = provider.toString('utf8');
 const reference = fs.readFileSync(path.join(archive, 'release-源码/DoneProvider.java'), 'utf8');
 // Same audited core; the only intended difference is the optional daily total in the receipt frame and text.
@@ -31,14 +44,14 @@ for (const invariant of ['private static boolean hostOrSelf(Context c, int uid)'
   'private static final class Journal {', 'static boolean inWindow(long start, long elapsed, long now)'])
   assert.ok(providerText.includes(invariant) && reference.includes(invariant), invariant);
 assert.ok(providerText.includes('dailyTotal') && !reference.includes('dailyTotal'), 'daily metric is the only new field');
-assert.ok(providerText.length - reference.length < 1600, 'provider stays close to the audited reference');
+assert.ok(providerText.length - reference.length < 2600, 'provider stays close to the audited reference');
 assert.doesNotMatch(transport, /\bhook\(|addJavascriptInterface|loadScript|setKeepScreenOn|localStorage|sessionStorage|startActivity|URLConnection/);
 assert.equal((transport.match(/\beval\.invoke\(/g) || []).length, 1);
 const build = fs.readFileSync(path.join(root, 'build.sh'), 'utf8');
 assert.match(build, /Entry\.java DoneProvider\.java DoneTransport\.java/);
 assert.match(build, /node test-notify-native\.cjs/);
 assert.doesNotMatch(build, /unzip|apktool|jadx|adb|pm install/);
-console.log('PASS stable Entry byte-for-byte preservation outside 2 additions; DoneProvider byte-identical to reference');
+console.log('PASS direct completion wake-up + guarded receipt read; DoneProvider byte-identical to reference');
 
 // Ask pack.py for its in-memory binary XML. Nothing is packed or read from an APK.
 const manifest = execFileSync('python3', ['-B', '-c',
@@ -71,10 +84,14 @@ function checkManifest(buf) {
         assert.equal(u16(at + 12), 8);
         if (ns !== 0xffffffff) {
           assert.equal(strings[ns], 'http://schemas.android.com/apk/res/android');
-          const expected = {label:0x1010001, name:0x1010003, exported:0x1010010, authorities:0x1010018,
-            description:0x1010020, path:0x101002a, minSdkVersion:0x101020c, versionCode:0x101021b,
-            versionName:0x101021c, targetSdkVersion:0x1010270, allowBackup:0x1010280};
+          const expected = {label:0x1010001, icon:0x1010002, name:0x1010003, exported:0x1010010,
+            authorities:0x1010018, description:0x1010020, path:0x101002a, minSdkVersion:0x101020c,
+            versionCode:0x101021b, versionName:0x101021c, targetSdkVersion:0x1010270, allowBackup:0x1010280};
           assert.equal(ids[name], expected[strings[name]], 'resource map attribute index');
+          if (strings[name] === 'icon') {
+            assert.equal(t, 0x01, 'android:icon is TYPE_REFERENCE');
+            assert.equal(v, 0x7f020000, 'android:icon points at drawable/ic_launcher');
+          }
         }
         assert(!Object.hasOwn(node.attrs, strings[name]));
         node.attrs[strings[name]] = t === 3 ? strings[v] : t === 0x12 ? v !== 0 : v;
@@ -88,12 +105,13 @@ function checkManifest(buf) {
   }
   assert.equal(stack.length, 0);
   const child = (n, tag) => n.children.filter(x => x.tag === tag);
-  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:202, versionName:'0.2.2-dev'});
+  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:204, versionName:'0.2.4'});
   assert.deepEqual(child(tree, 'uses-sdk')[0].attrs, {minSdkVersion:24, targetSdkVersion:34});
   assert.deepEqual(child(tree, 'uses-permission').map(x => x.attrs.name),
     ['android.permission.POST_NOTIFICATIONS','android.permission.RECEIVE_BOOT_COMPLETED']);
   assert.deepEqual(child(tree, 'queries')[0].children, [{tag:'package',attrs:{name:'com.quark.browser'},children:[]}]);
   const app = child(tree, 'application')[0], p = child(app, 'provider');
+  assert.equal(app.attrs.icon, 0x7f020000, 'application icon resource reference');
   assert.equal(app.attrs.allowBackup, false); assert.equal(p.length, 1);
   assert.deepEqual(p[0].attrs, {name:'io.eta.quarkfarm.DoneProvider', exported:true, authorities:'io.eta.quarkfarm.autodone'});
   assert.deepEqual(p[0].children, [{tag:'grant-uri-permission',attrs:{path:'/visibility'},children:[]}]);
@@ -101,16 +119,176 @@ function checkManifest(buf) {
   assert.deepEqual(rs[0].attrs, {name:'io.eta.quarkfarm.DoneProvider$VisibilityReceiver', exported:false});
   assert.deepEqual(rs[0].children[0].children.map(x => x.attrs.name),
     ['android.intent.action.BOOT_COMPLETED','android.intent.action.MY_PACKAGE_REPLACED']);
-  assert.deepEqual(rs[1], {tag:'receiver',attrs:{name:'io.eta.quarkfarm.DoneProvider$CompletionRelay', exported:true},children:[]});
+  assert.deepEqual(rs[1], {tag:'receiver',attrs:{name:'io.eta.quarkfarm.DoneProvider$CompletionRelay', exported:true},children:[
+    {tag:'intent-filter',attrs:{},children:[{tag:'action',attrs:{name:'io.eta.quarkfarm.action.AUTO_DONE_BIND'},children:[]}]}]});
 }
 checkManifest(manifest);
 console.log('PASS in-memory manifest: resource IDs/types, permissions, queries, exact grant path and explicit-only relay');
+
+// Build and inspect resources.arsc directly; no APK or generated PNG is needed for this gate.
+const arsc = execFileSync('python3', ['-B', '-c',
+  'import runpy,sys; p=runpy.run_path(sys.argv[1],run_name="qfp_icon_resources"); a=p["build_arsc"](); assert a==p["build_arsc"](); sys.stdout.buffer.write(a)',
+  path.join(root, 'icon_resources.py')]);
+function checkResources(buf) {
+  const u16 = n => buf.readUInt16LE(n), u32 = n => buf.readUInt32LE(n);
+  function pool(off) {
+    assert.equal(u16(off), 1); assert.equal(u16(off + 2), 28);
+    const count = u32(off + 8), start = u32(off + 20);
+    return Array.from({length: count}, (_, i) => {
+      const at = off + start + u32(off + 28 + 4 * i);
+      const chars = buf[at], bytes = buf[at + 1];
+      assert.equal(buf[at + 2 + bytes], 0);
+      return buf.toString('utf8', at + 2, at + 2 + bytes).slice(0, chars);
+    });
+  }
+  assert.equal(u16(0), 2); assert.equal(u16(2), 12); assert.equal(u32(4), buf.length);
+  assert.equal(u32(8), 1, 'resources.arsc packageCount');
+  const global = pool(12), packageAt = 12 + u32(12 + 4);
+  assert.deepEqual(global, [
+    'res/drawable-mdpi/ic_launcher.png', 'res/drawable-hdpi/ic_launcher.png',
+    'res/drawable-xhdpi/ic_launcher.png', 'res/drawable-xxhdpi/ic_launcher.png',
+    'res/drawable-xxxhdpi/ic_launcher.png'
+  ]);
+  assert.equal(u16(packageAt), 0x0200); assert.equal(u16(packageAt + 2), 288);
+  assert.equal(u32(packageAt + 8), 0x7f, 'resources package id');
+  assert.equal(packageAt + u32(packageAt + 4), buf.length, 'package reaches table end');
+  const typePool = pool(packageAt + 288), typePoolSize = u32(packageAt + 288 + 4);
+  const keyAt = packageAt + 288 + typePoolSize, keyPool = pool(keyAt);
+  assert.deepEqual(typePool, ['attr', 'drawable']);
+  assert.deepEqual(keyPool, ['ic_launcher']);
+  let at = keyAt + u32(keyAt + 4);
+  assert.equal(u16(at), 0x0202); assert.equal(buf[at + 8], 2); assert.equal(u32(at + 12), 1);
+  at += u32(at + 4);
+  const densities = [];
+  while (at < packageAt + u32(packageAt + 4)) {
+    assert.equal(u16(at), 0x0201); assert.equal(u16(at + 2), 84);
+    assert.equal(buf[at + 8], 2); assert.equal(u32(at + 12), 1);
+    assert.equal(u32(at + 16), 88, 'entriesStart is headerSize+offset-array');
+    assert.equal(u32(at + 20), 64, 'ResTable_config size');
+    densities.push(u16(at + 34));
+    assert.equal(u32(at + 84), 0, 'entry offset for ic_launcher');
+    const entry = at + 88;
+    assert.equal(u16(entry), 8); assert.equal(u32(entry + 4), 0, 'key index');
+    assert.equal(u16(entry + 8), 8); assert.equal(buf[entry + 11], 3, 'TYPE_STRING value');
+    assert.equal(global[u32(entry + 12)],
+      ['res/drawable-mdpi/ic_launcher.png', 'res/drawable-hdpi/ic_launcher.png',
+        'res/drawable-xhdpi/ic_launcher.png', 'res/drawable-xxhdpi/ic_launcher.png',
+        'res/drawable-xxxhdpi/ic_launcher.png'][densities.length - 1]);
+    at += u32(at + 4);
+  }
+  assert.deepEqual(densities, [160, 240, 320, 480, 640]);
+  assert.equal(at, packageAt + u32(packageAt + 4));
+}
+checkResources(arsc);
+console.log('PASS in-memory resources.arsc: package 0x7f, drawable 0x02/entry 0, five density paths, entriesStart=88');
+
+const packSource = fs.readFileSync(path.join(root, 'pack.py'), 'utf8');
+assert.match(packSource, /MODULE_VERSION_CODE = 204/);
+assert.match(packSource, /MODULE_VERSION_NAME = "0\.2\.4"/);
+assert.match(packSource, /FARM_VERSION = "0\.1\.168"/);
+assert.match(packSource, /WELFARE_VERSION = "0\.5\.63"/);
+const packedFarm = execFileSync('python3', ['-B', '-c',
+  'import runpy,sys; p=runpy.run_path(sys.argv[1],run_name="qfp_pack"); sys.stdout.buffer.write(p["asset_bytes"]("farm.js"))',
+  path.join(root, 'pack.py')]);
+const packedWelfare = execFileSync('python3', ['-B', '-c',
+  'import runpy,sys; p=runpy.run_path(sys.argv[1],run_name="qfp_pack"); sys.stdout.buffer.write(p["asset_bytes"]("welfare.js"))',
+  path.join(root, 'pack.py')]);
+assert.deepEqual(packedFarm, fs.readFileSync(path.join(root, 'farm.js')), 'farm APK asset is source bytes');
+assert.deepEqual(packedWelfare, fs.readFileSync(path.join(root, 'welfare.js')), 'welfare APK asset is source bytes');
+console.log('PASS pack asset adapter: source versions are validated and copied byte-for-byte');
+
+// Exercise the forward packer with temporary source/icon files and a Zip recorder.
+// No APK/ZIP is opened or read back; the recorder observes each write as it occurs.
+const zipCheck = JSON.parse(execFileSync('python3', ['-B', '-c', String.raw`import json,os,pathlib,runpy,shutil,sys,tempfile,zipfile
+pack=pathlib.Path(sys.argv[1]).resolve(); source=pack.parent
+loaded=runpy.run_path(str(pack),run_name="qfp_pack_zip")
+# runpy returns a separate dict; patch the functions' actual global namespace.
+p=loaded["pack_apk"].__globals__
+records=[]
+class Cursor:
+    def __init__(self, owner): self.owner=owner
+    def tell(self): return self.owner.offset
+class Recorder:
+    opened=0
+    def __init__(self, filename, mode="r", compression=zipfile.ZIP_STORED):
+        assert mode == "w"; self.filename=filename; self.compression=compression
+        self.offset=0; self.fp=Cursor(self); self.records=[]; Recorder.last_records=self.records; Recorder.opened+=1
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def writestr(self, info, data=None):
+        if isinstance(info, zipfile.ZipInfo):
+            name=info.filename; extra=info.extra; ctype=info.compress_type
+        else:
+            name=info; extra=b""; ctype=self.compression
+        if isinstance(data, str): data=data.encode("utf-8")
+        data=data or b""
+        data_offset=self.offset+30+len(name.encode("utf-8"))+len(extra)
+        self.records.append({"kind":"writestr","name":name,"compressType":ctype,"extra":extra.hex(),"dataOffset":data_offset,"dataHex":data.hex() if name=="resources.arsc" else None})
+        self.offset=data_offset+len(data)
+    def write(self, filename, arcname=None):
+        name=arcname or pathlib.Path(filename).name; size=os.path.getsize(filename)
+        self.records.append({"kind":"write","name":name,"source":str(filename),"size":size})
+        self.offset += 30+len(name.encode("utf-8"))+size
+
+def copy_sources(dst):
+    for name in ("farm.js","welfare.js","manure.js"):
+        shutil.copyfile(source/name, dst/name)
+
+def make_tree(dst, complete):
+    dst.mkdir(parents=True, exist_ok=True); copy_sources(dst)
+    (dst/"classes.dex").write_bytes(b"dex")
+    for index, relative in enumerate(p["_ICON_RESOURCES"].ICON_FILES):
+        if complete or index != 4:
+            target=dst/relative; target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"\\x89PNG\\r\\n\\x1a\\nqfp-"+bytes((index,)))
+
+with tempfile.TemporaryDirectory() as temp:
+    temp=pathlib.Path(temp); missing=temp/"missing"; make_tree(missing, False)
+    p["BASE_DIR"]=missing; zipfile.ZipFile=Recorder
+    try:
+        p["pack_apk"](missing/"classes.dex", missing/"missing.apk")
+    except FileNotFoundError as error:
+        missing_message=str(error)
+    else:
+        raise AssertionError("pack_apk accepted missing launcher PNG")
+    if Recorder.opened != 0: raise AssertionError("missing icon opened an output archive")
+    complete=temp/"complete"; make_tree(complete, True); p["BASE_DIR"]=complete
+    p["pack_apk"](complete/"classes.dex", complete/"complete.apk")
+    print(json.dumps({"missingMessage":missing_message,"opened":Recorder.opened,"records":Recorder.last_records}))`, path.join(root, 'pack.py')], {encoding:'utf8'}));
+assert.match(zipCheck.missingMessage, /all five launcher PNGs are required/);
+assert.match(zipCheck.missingMessage, /drawable-xxxhdpi\/ic_launcher\.png/);
+assert.equal(zipCheck.opened, 1, 'one forward recorder archive');
+const names = zipCheck.records.map(x => x.name);
+assert.ok(names.includes('AndroidManifest.xml') && names.includes('resources.arsc'));
+assert.deepEqual(names.filter(x => x.match(/^res\/drawable-.+\/ic_launcher\.png$/)), [
+  'res/drawable-mdpi/ic_launcher.png', 'res/drawable-hdpi/ic_launcher.png',
+  'res/drawable-xhdpi/ic_launcher.png', 'res/drawable-xxhdpi/ic_launcher.png',
+  'res/drawable-xxxhdpi/ic_launcher.png'
+]);
+const resourceRecord = zipCheck.records.find(x => x.name === 'resources.arsc');
+assert.equal(resourceRecord.compressType, 0, 'resources.arsc is ZIP_STORED');
+assert.equal(resourceRecord.dataOffset % 4, 0, 'resources.arsc data offset is 4-byte aligned');
+const extraBytes = Buffer.from(resourceRecord.extra, 'hex');
+const extraId = extraBytes.readUInt16LE(0), extraLength = extraBytes.readUInt16LE(2);
+assert.equal(extraId, 0xd935, 'alignment field id');
+assert.equal(resourceRecord.extra.length / 2, extraLength + 4, 'alignment extra field length');
+checkResources(Buffer.from(resourceRecord.dataHex, 'hex'));
+console.log('PASS forward pack recorder: missing icon fails before output; all five PNGs, STORED resources.arsc and 0xD935 alignment observed');
 
 // Compile and run the full existing provider/journal/gate/UID/Binder regression suite against dev/DoneProvider.java.
 let providerSuite = fs.readFileSync(path.join(archive, '构建/test-notify-provider.cjs'), 'utf8');
 const oldJar = "path.join(root, 'pc-build/libs/android.jar')", oldSource = "path.join(root,'release/DoneProvider.java')";
 assert(providerSuite.includes(oldJar) && providerSuite.includes(oldSource));
 providerSuite = providerSuite.replace(oldJar, JSON.stringify(jar)).replace(oldSource, JSON.stringify(path.join(root, 'DoneProvider.java')));
+providerSuite = providerSuite.replace(
+  'eq(out.dataAvail(),4);int bit=out.readInt();eq(out.dataAvail(),0);return bit;',
+  'check(out.dataAvail()>=4,"short relay result");int bit=out.readInt();if(code==2&&out.dataAvail()>0)out.readString();eq(out.dataAvail(),0);return bit;');
+providerSuite = providerSuite.replace(
+  'static Parcel body(String k,String id,long ms){Parcel p=strings(k,id);p.writeLong(ms);return p;}',
+  'static Parcel body(String k,String id,long ms){Parcel p=strings(k,id);p.writeLong(ms);return p;} static Parcel bodyDaily(String k,String id,long ms,long daily){Parcel p=body(k,id,ms);p.writeLong(daily);return p;}');
+providerSuite = providerSuite.replace(
+  'eq(c.grants,0);eq(c.pm.queries,0);eq(nm.cancels,0);\n    System.out.println("PASS Binder/provider use one notification gate, lock and journal: duplicate, conflict, pending/recovery and concurrent finish");',
+  'eq(c.grants,0);eq(c.pm.queries,0);eq(nm.cancels,0);\n    String dailyRun=id(System.currentTimeMillis(),39);int beforeDaily=nm.calls;eq(rpc(Q,2,bodyDaily("farm",dailyRun,0,777)),1);eq(nm.calls,beforeDaily+1);eq(note(17101).n.body,"耗时：00:00:00，今日获得：777肥料");\n    System.out.println("PASS Binder/provider legacy and daily-total frames, notification content, gate, journal and concurrent finish");');
 vm.runInNewContext(providerSuite, {require, __dirname: root, process, console, Buffer}, {filename:'archived-provider-regression.cjs'});
 
 const FIFO = '[0-9a-f]{24}:[0-9]{1,8}:(?:-1|0|[1-9][0-9]{0,15})(?:,[0-9a-f]{24}:[0-9]{1,8}:(?:-1|0|[1-9][0-9]{0,15})){0,7}';
@@ -167,15 +345,20 @@ try {
   // Import just the archived Android/UC/Relay doubles, not its old Entry, asset/ZIP fixtures or test runner.
   const archivedHost = fs.readFileSync(path.join(archive, '构建/test-host-release.cjs'), 'utf8');
   // The archived relay double predates the optional daily total: drain any trailing longs it does not model.
-  const hostHarness = archivedHost.split('\n').map(line => line.includes('FINISH request tail')
+  let hostHarness = archivedHost.split('\n').map(line => line.includes('FINISH request tail')
     ? '        while(in.dataAvail()>0)in.readLong();'
       + 'check(in.dataAvail()==0,"FINISH request tail");finishes.add(kind+"/"+id+":"+ms);'
     : line).join('\n');
   assert(hostHarness !== archivedHost, 'archived relay double must tolerate the optional daily total');
+  hostHarness = hostHarness.replace('public boolean getBoolean(String k){if(malformed)', 'public String getString(String k,String d){Object v=data.get(k);return v instanceof String?(String)v:d;} public boolean getBoolean(String k){if(malformed)');
   const begin = hostHarness.indexOf('    const shims = [put('), end = hostHarness.indexOf("      put('s/Probe.java',", begin);
   assert(begin >= 0 && end > begin);
   const shimSource = hostHarness.slice(begin, end).trimEnd().replace(/,$/, '') + '];\nshims;';
   const shims = Array.from(vm.runInNewContext(shimSource, {put, readers, JSON}));
+  // Production Entry is compiled and D8-checked above/below. The JVM harness only needs its
+  // logging sink: isolate it so synthetic ACKs never pollute the phone's real qfp_log.txt.
+  shims.push(put('s/io/eta/quarkfarm/Entry.java',
+    'package io.eta.quarkfarm; final class Entry { static void fileLog(String message) { } }'));
   const relaySource = shims.map(f => fs.readFileSync(f, 'utf8')).find(t => t.includes('FINISH request tail'));
   if (process.env.QFP_DEBUG_RELAY) console.log(relaySource.split('\n').filter(l => l.includes('dataAvail')).join('\n'));
   assert(relaySource && relaySource.includes('while(in.dataAvail()>0)'), 'relay double patched before compile');

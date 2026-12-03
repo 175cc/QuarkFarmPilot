@@ -86,6 +86,8 @@
         while (fifo.length > 8) seen.delete(fifo.shift()[1].slice(0, 24));
         display();
         try { sessionStorage.setItem(key, JSON.stringify(fifo)); } catch (_) {}
+        // Wake the native collector immediately; it re-reads and validates the top-frame DOM receipt.
+        try { if (window.QfpDone && typeof window.QfpDone.autoDone === 'function') window.QfpDone.autoDone(); } catch (_) {}
       } catch (_) {}
     }
     return {mount(element) { host = element; restore(); display(); }, begin, complete};
@@ -1763,7 +1765,7 @@
   }
   function drawEntryMode() {
     if (!entryModeBtn) return;
-    entryModeBtn.textContent = '进农场自动：' + (entryAutoEnabled ? '开' : '关') + ' · v0.1.167';
+    entryModeBtn.textContent = '进农场自动：' + (entryAutoEnabled ? '开' : '关') + ' · v0.1.168';
     if (typeof entryModeBtn.setAttribute === 'function') entryModeBtn.setAttribute('aria-pressed', String(entryAutoEnabled));
   }
   function beginEntryCountdown(delay = ENTRY_PILOT_DELAY_MS) {
@@ -1973,41 +1975,27 @@
     if (!cred.nativeUid) return false;
     try { return taskGuardRead(cred).cooldownUntil > Date.now(); } catch (_) { return true; }
   }
-  // 0.1.70: only automatic phases count; available manual watering never keeps pilot alive.
-  async function pilotNothingLeft(c, token) {
-    try {
-      if (!protocolContext(c)) return null;
-      const [listRes, homeRes, signRes] = await Promise.all([
-        protocolRequest(TASK_PATH, c, null, null, token), protocolRequest('/home', c, null, null, token), protocolRequest('/task/querySignIn', c, null, null, token),
-      ]);
-      if (!protocolContext(c) || !protocolOK(listRes) || !protocolOK(homeRes) || !protocolOK(signRes)) return null;
-      const rows = readTasks(listRes.data.values);
-      const home = homeRes.data.homeData ?? homeRes.data;
-      if (!rows || !home || !home.gameInfo || typeof signRes.data.todayCompleted !== 'boolean') return null;
-      accept('/home', homeRes, c); accept(TASK_PATH, listRes, c);
-      state.signPulled = signRes.data.todayCompleted;
-      if (!state.signPulled) return false;
-      if (signStatus !== 'confirmed') { signStatus = 'confirmed'; signNote = ''; }
-      const tomorrow = home.activityData?.tomorrowGift;
-      if (typeof tomorrow?.todayReceived !== 'boolean') return null;
-      if (!tomorrow.todayReceived) return false;
-      for (const task of rows) {
-        if (!taskSelected(task)) continue;
-        if (protocolType(task) !== null) return false;
-        if (task.event === 'quark_motivational_video') {
-          const exhausted = task.dayTarget > 0 && task.dayProgress !== null && task.dayProgress >= task.dayTarget;
-          if (!exhausted && task.state !== 2 && task.state !== 7) return null;
-        } else if (['baba_3rd_trigger_event', 'baba_click_event'].includes(task.event) && task.state !== 2) {
-          return null; // Unsupported/unknown/pending state is not proof of completion.
-        }
-      }
-      return true;
-    } catch (_) { return null; }
+  function roundAllSelectedTasksDone(c, outcomes) {
+    if (state.signPulled !== true || state.tmrReceived !== true) return false;
+    const eligible = selectedTaskRows(tasks).filter(task =>
+      task.event === 'quark_motivational_video' || ['baba_3rd_trigger_event','baba_click_event'].includes(task.event) || !!task.callApp);
+    if (!eligible.length) return false;
+    for (const task of eligible) {
+      const occurrence = taskOccurrence(task);
+      const key = String(task.id) + ':' + String(occurrence);
+      if (outcomes && outcomes.has(key)) continue;
+      if (taskGuardBlocked(task, c)) continue;
+      if (task.event === 'quark_motivational_video' && task.dayTarget !== null && task.dayTarget > 0 &&
+          task.dayProgress !== null && task.dayProgress >= task.dayTarget) continue;
+      return false;
+    }
+    return true;
   }
 
   // A real reload is required to update the site's React page, not just the assistant's own state.
   const PILOT_FINISH_KEY = 'qfp_pilot_finish_v1';
   const PILOT_REFRESH_TTL = 120000;
+  const PILOT_REFRESH_DELAY_MS = 6000;
   let farmRefreshPending = null, farmRefreshTimer = null, pilotRunEpoch = 0;
   function refreshOwner(c) {
     return c.nativeUid ? 'uid:' + c.nativeUid : 'kps#:' + fingerprint(c.kps);
@@ -2021,7 +2009,7 @@
     farmRefreshTimer = setTimeout(() => {
       farmRefreshTimer = null;
       void refreshFarmPage();
-    }, 1000);
+    }, PILOT_REFRESH_DELAY_MS);
   }
   function scheduleFarmRefresh(c, token) {
     cancelFarmRefresh();
@@ -2101,7 +2089,8 @@
     pilotBusy = true; pilotStopRequested = false; pilotRound = 0; pilotStartedAt = Date.now();
     const completionRun = farmCompletion.begin();
     const keepAtStart = keepOn;
-    let allDone = false, finishedNormally = false;
+    let allDone = false, finishedNormally = false, roundHasUnknown = false;
+    const roundDoneTasks = new Set();
     if (!keepOn) applyKeep(1);   // 全自动期间不能熄屏，自动开；结束后按结果恢复
     if (typeof setInterval === 'function') pilotHeartbeat = setInterval(pilotBeat, PILOT_HEARTBEAT_MS);
     drawPilot();
@@ -2111,21 +2100,8 @@
         if (pilotStopRequested) break;
         if (!await pilotAwaitVisible(token)) break;
 
-        if (round > 1) {
-          const left = await pilotNothingLeft(c, token);
-          businessCheck(token, c, false);
-          if (left === null) throw protocolFailure('当日完成状态回查未知；全自动停止');
-          if (pilotStopRequested) break;
-          if (left === true) {
-            allDone = true;
-            log.push('第 ' + round + ' 轮：检测到当日任务已全部完成，跳过剩余轮');
-            pilotNote('第 ' + round + ' 轮｜检测到当日任务已全部完成，提前收工');
-            break;
-          }
-        }
-
-        pilotRound = round;
-        pilotNote('第 ' + round + ' 轮｜1/6 签到');
+        pilotRound = round; roundHasUnknown = false; roundDoneTasks.clear();
+        pilotNote('第 ' + round + ' 轮｜1/5 签到');
         let signed = false;
         businessCheck(token, c);
         signed = await runSignProto(token);
@@ -2136,7 +2112,7 @@
         if (pilotStopRequested) break;
 
         if (!await pilotAwaitVisible(token)) break;
-        pilotNote('第 ' + round + ' 轮｜2/6 明日礼包');
+        pilotNote('第 ' + round + ' 轮｜2/5 明日礼包');
         if (state.tmrReceived === false && !token.stoppedKinds.has('tomorrow')) {
           try {
             const a = await claimTomorrowGift(c, token);
@@ -2156,31 +2132,49 @@
         if (pilotStopRequested) break;
 
         if (!await pilotAwaitVisible(token)) break;
-        pilotNote('第 ' + round + ' 轮｜3/6 广告/视频');
+        pilotNote('第 ' + round + ' 轮｜3/5 广告/视频');
         await runAuto(token);
         businessCheck(token, c, false);
-        log.push('广告：' + String(autoResult ? autoResult.textContent : '').replace(/\n/g, ' ').slice(0, 60));
+        const autoSummary = String(autoResult ? autoResult.textContent : '').replace(/\n/g, ' ');
+        log.push('广告：' + autoSummary.slice(0, 60));
+        if (/当日广告\/视频次数已跑满|没有可提交的任务|无可提交任务/.test(autoSummary)) {
+          for (const task of selectedTaskRows(tasks)) if (task.event === 'quark_motivational_video') roundDoneTasks.add(String(task.id) + ':' + String(taskOccurrence(task)));
+        }
+        if (/状态未知|结构异常|前置查询未成功|回查未成功|结果待核实|自动停止|一键中止/.test(autoSummary)) roundHasUnknown = true;
         if (pilotStopRequested) break;
 
         if (!await pilotAwaitVisible(token)) break;
-        pilotNote('第 ' + round + ' 轮｜4/6 游戏任务');
+        pilotNote('第 ' + round + ' 轮｜4/5 游戏任务');
         await runAll('game', token);
         businessCheck(token, c, false);
-        log.push('游戏：' + String(allResult ? allResult.textContent : '').replace(/\n/g, ' ').slice(0, 60));
+        const gameSummary = String(allResult ? allResult.textContent : '').replace(/\n/g, ' ');
+        log.push('游戏：' + gameSummary.slice(0, 60));
+        if (/没有可提交的任务|今日已做/.test(gameSummary) && !/状态未知|中止|失败/.test(gameSummary)) {
+          for (const task of selectedTaskRows(tasks)) if (['baba_3rd_trigger_event','baba_click_event'].includes(task.event) && !task.callApp) roundDoneTasks.add(String(task.id) + ':' + String(taskOccurrence(task)));
+        }
+        if (/状态未知|结构异常|前置查询未成功|回查未成功|结果待核实|自动停止|一键中止/.test(gameSummary)) roundHasUnknown = true;
         if (pilotStopRequested) break;
 
         if (!await pilotAwaitVisible(token)) break;
-        pilotNote('第 ' + round + ' 轮｜5/6 去App任务');
+        pilotNote('第 ' + round + ' 轮｜5/5 去App任务');
         await runAll('app', token);
         businessCheck(token, c, false);
-        log.push('去App：' + String(allResult ? allResult.textContent : '').replace(/\n/g, ' ').slice(0, 60));
+        const appSummary = String(allResult ? allResult.textContent : '').replace(/\n/g, ' ');
+        log.push('去App：' + appSummary.slice(0, 60));
+        if (/没有可提交的任务|今日已做/.test(appSummary) && !/状态未知|中止|失败/.test(appSummary)) {
+          for (const task of selectedTaskRows(tasks)) if (task.callApp) roundDoneTasks.add(String(task.id) + ':' + String(taskOccurrence(task)));
+        }
+        if (/状态未知|结构异常|前置查询未成功|回查未成功|结果待核实|自动停止|一键中止/.test(appSummary)) roundHasUnknown = true;
         if (pilotStopRequested) break;
 
-        if (!await pilotAwaitVisible(token)) break;
-        // 0.1.65：全自动不再自动施肥（施肥次数是跨平台合计，交给用户手动决定）。
-        pilotNote('第 ' + round + ' 轮｜6/6 施肥（全自动跳过）');
-        log.push('施肥：全自动已跳过');
         if (pilotStopRequested) break;
+        if (round < PILOT_ROUNDS && !roundHasUnknown && roundAllSelectedTasksDone(c, roundDoneTasks)) {
+          allDone = true;
+          log.push('已勾选任务：模块检测所有自动阶段均无待处理任务');
+          pilotNote('第 ' + round + ' 轮｜模块检测已勾选任务均无待处理项，提前结束');
+          break;
+        }
+        if (roundHasUnknown) pilotNote('第 ' + round + ' 轮完成｜部分已勾选任务状态未确认，继续下一轮');
 
         if (round < PILOT_ROUNDS) {
           const gap = PILOT_GAP_MIN + Math.floor(Math.random() * (PILOT_GAP_MAX - PILOT_GAP_MIN + 1));
@@ -2920,7 +2914,7 @@
   // Append only: existing control indices and the sign/gift row remain unchanged.
   pilotRow.append(pilotBtn, pilotStopBtn, keepOnBtn, copyLogBtn, entryModeBtn);
   pilotResult = document.createElement('pre');
-  pilotResult.textContent = '全自动未开始；顺序：签到→明日礼包→广告/视频→游戏→去App（不自动施肥），循环 3 轮。';
+  pilotResult.textContent = '全自动未开始；顺序：签到→明日礼包→广告/视频→游戏→去App，循环 3 轮。';
   // 顺序：状态 → 全自动 → 签到+礼包同一行 → 任务列表 → （隐藏的）自检 → 协议 → 一键 → 自动
   box.append(text, pilotRow, pilotResult, signRow, giftResult,
     taskHeading, taskList, taskNote, diagBtn, diag, protocolHeading, protocolList, protocolResult,

@@ -181,12 +181,12 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
   assert.match(t.ui.panel.children[2].textContent,/启动已取消/);
  });
  await check('自动执行后仍不施肥，正常结束真正reload一次',async()=>{
-  const t=fixture({signed:false});await flush();await t.page.advance(110000);
+  const t=fixture({signed:false});await flush();await t.page.advance(260000);
   assert.equal(t.pilotCalls,1);assert.equal(t.reloads,1);assert.equal(t.posts.filter(c=>c.path==='/watering').length,0);
   assert.ok(t.session.has(KEY));assert.ok(t.session.has(FINISH));
  });
  await check('全自动自身结束刷新：重注入后恢复结果但不再次8s启动',async()=>{
-  const t=fixture();await flush();await t.page.advance(110000);assert.equal(t.reloads,1);
+  const t=fixture();await flush();await t.page.advance(260000);assert.equal(t.reloads,1);
   const fresh=fixture({clock:t.clock,session:t.session,hash:t.page.location.hash});await flush(16);await fresh.page.advance(16000);
   assert.equal(fresh.pilotCalls,0);assert.equal(fresh.api.pending,false);assert.equal(fresh.reloads,0);
   assert.match(fresh.ui.panel.children[2].textContent,/全自动结束/);assert.equal(fresh.session.has(KEY),false);
@@ -198,7 +198,7 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
   assert.equal(t.pilotCalls,0);assert.match(t.ui.panel.children[2].textContent,/LEGACY_DONE_MARKER/);
  });
  await check('sessionStorage不可写时：URL hash兜底阻止自动刷新循环',async()=>{
-  const t=fixture({noSession:true});await flush();await t.page.advance(110000);assert.equal(t.reloads,1);
+  const t=fixture({noSession:true});await flush();await t.page.advance(260000);assert.equal(t.reloads,1);
   assert.ok(t.page.location.hash.includes('qfp-entry-reload'));
   const fresh=fixture({noSession:true,clock:t.clock,hash:t.page.location.hash});await flush();await fresh.page.advance(10000);
   assert.equal(fresh.pilotCalls,0);assert.equal(fresh.page.location.hash.includes('qfp-entry-reload'),false);
