@@ -1,0 +1,338 @@
+package io.eta.quarkfarm;
+
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.ContentProviderClient;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.os.SystemClock;
+import android.view.View;
+import android.webkit.ValueCallback;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
+import java.net.URI;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+/** Independent, read-only completion heartbeat; never injects assets or changes task state. */
+final class DoneTransport {
+    private static void debugLog(String message) {
+        try { Entry.fileLog(message); } catch (Throwable ignored) { }
+    }
+    private static final long POLL_MS = 1500L, READ_TIMEOUT_MS = 5000L;
+    private static final int FIFO_SIZE = 8, MAX_FIFO_CHARS = FIFO_SIZE * (24 + 1 + 8 + 1 + 16) + FIFO_SIZE - 1;
+    private static final String ITEM = "[0-9a-f]{24}:[0-9]{1,8}:(?:-1|0|[1-9][0-9]{0,15})", FIFO = ITEM + "(?:," + ITEM + "){0,7}";
+    private static final Pattern QUOTED_FIFO = Pattern.compile("\"" + FIFO + "\"");
+    private final ThreadPoolExecutor deliveries = new ThreadPoolExecutor(0, 1, 3L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(2 * FIFO_SIZE), r -> {
+                Thread t = new Thread(r, "QFP-finish"); t.setDaemon(true); return t;
+            });
+    private final FinishSlot farmFinish = new FinishSlot(Page.FARM, "farm", "eta-quark-farm-pilot");
+    private final FinishSlot welfareFinish = new FinishSlot(Page.WELFARE, "welfare", "wfp-panel");
+    private final Map<View, Session> sessions = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private enum Page {
+        FARM("/apps/quark_baba_farm/routes/index", false),
+        WELFARE("/apps/qk_rewards_center/", true);
+        final String path; final boolean prefix;
+        Page(String path, boolean prefix) { this.path = path; this.prefix = prefix; }
+    }
+
+    private static Page pageFor(String value) {
+        try {
+            URI uri = URI.create(value);
+            if (!"https".equals(uri.getScheme()) ||
+                    !("b.quark.cn".equals(uri.getRawAuthority()) || "b.quark.cn:443".equals(uri.getRawAuthority()))) return null;
+            String path = uri.getRawPath();
+            for (Page page : Page.values())
+                if (path != null && (page.prefix ? path.startsWith(page.path) : path.equals(page.path))) return page;
+        } catch (IllegalArgumentException | NullPointerException ignored) { }
+        return null;
+    }
+
+    /** Called on the existing injection thread; repeated injections share one heartbeat per View. */
+    void observe(View view, Method eval, Method url) {
+        if (view == null) return;
+        try {
+            Page page = pageFor((String) url.invoke(view));
+            Session old = sessions.get(view);
+            if (old != null && old.page == page && view.getWindowToken() != null) return;
+            if (old != null) old.stop(view);
+            if (page == null || view.getWindowToken() == null) return;
+            Session session = new Session(view, page, eval, url);
+            sessions.put(view, session);
+            view.addOnAttachStateChangeListener(session);
+            if (!view.postDelayed(session, POLL_MS)) session.stop(view);
+            else debugLog("[done] collector armed page=" + page.name().toLowerCase(java.util.Locale.ROOT));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            debugLog("[done] collector arm failed=" + failure.getClass().getSimpleName());
+        }
+    }
+
+// Immediate wake-up from injected completion bridge; guarded DOM reader remains authoritative.
+    boolean requestScan(View view) {
+        if (view == null) return false;
+        Session session = sessions.get(view);
+        if (session == null || session.closed) return false;
+        try {
+            if (!session.current(view) || !session.foreground(view)) return false;
+            session.readDone(view);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            debugLog("[done] wake scan failed=" + failure.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    // Native and renderer checks agree, including top frame, exact authority and the welfare path prefix.
+    private static String guarded(Page page, String body) {
+        String a = "https://b.quark.cn" + page.path, b = "https://b.quark.cn:443" + page.path;
+        String test = page.prefix ? "base.indexOf('" + a + "')===0||base.indexOf('" + b + "')===0"
+                : "base==='" + a + "'||base==='" + b + "'";
+        return "(function(){try{if(window!==window.top)return null;var base=location.href.split(/[?#]/,1)[0];"
+                + "if(!(" + test + "))return null;" + body + "}catch(e){return null;}})()";
+    }
+
+    // FinishSlot and the provider-first / explicit receiver / narrow Binder protocol are from the mature release.
+    private final class FinishSlot {
+        final String kind, reader;
+        final Set<String> pending = new HashSet<>();
+        final LinkedHashMap<String, Long> history = new LinkedHashMap<>(32, 0.75f, true);
+
+        FinishSlot(Page page, String kind, String id) {
+            this.kind = kind;
+            reader = guarded(page, "if(document.visibilityState!=='visible')return null;"
+                    + "var n=document.getElementById('" + id + "');"
+                    + "var s=n&&n.isConnected&&n.ownerDocument===document&&n.getAttribute('data-qfp-auto-done');"
+                    + "return typeof s==='string'&&s.length<=" + MAX_FIFO_CHARS + "&&/^" + FIFO + "$/.test(s)?s:null;");
+        }
+
+        boolean accept(View view, String value) {
+            // evaluateJavascript returns JSON, not a raw string. Reject a malformed snapshot as a whole.
+            if (!QUOTED_FIFO.matcher(value).matches()) { debugLog("[done] receipt invalid/empty"); return false; }
+            String[] items = value.substring(1, value.length() - 1).split(",");
+            long[] elapsed = new long[items.length], daily = new long[items.length];
+            for (int i = 0; i < items.length; i++) {
+                int separator = items[i].indexOf(':', 25);
+                if (separator < 0) return false;
+                elapsed[i] = Long.parseLong(items[i].substring(25, separator));
+                daily[i] = Long.parseLong(items[i].substring(separator + 1));
+                if (elapsed[i] > 86400000L || daily[i] < -1 || daily[i] > 0x38D7EA4C68000L) return false;
+            }
+            Context context = view.getContext();
+            Context app = context == null ? null : context.getApplicationContext();
+            if (app == null) return false;
+            for (int i = 0; i < items.length; i++) offer(app, items[i].substring(0, 24), elapsed[i], daily[i]);
+            debugLog("[done] receipt accepted page=" + kind + " count=" + items.length);
+            return true;
+        }
+
+        private synchronized void offer(Context app, String id, long elapsed, long daily) {
+            Long next = history.get(id);
+            if ((next != null && next > SystemClock.elapsedRealtime()) || pending.size() >= FIFO_SIZE || !pending.add(id)) return;
+            try { deliveries.execute(() -> deliver(app, id, elapsed, daily)); }
+            catch (RejectedExecutionException | SecurityException ignored) { pending.remove(id); }
+        }
+
+        private void deliver(Context app, String id, long elapsed, long daily) {
+            boolean ok = false;
+            String outcome = "exception";
+            try {
+                Bundle data = new Bundle(); data.putString("runId", id); data.putLong("elapsedMs", elapsed); data.putLong("dailyTotal", daily);
+                ContentResolver resolver = app.getContentResolver();
+                Uri dest = Uri.parse("content://io.eta.quarkfarm.autodone");
+                Bundle reply;
+                try {
+                    reply = resolver.call(dest, "finish", kind, data);
+                } catch (SecurityException inaccessible) {
+                    debugLog("[done] provider call security=" + String.valueOf(inaccessible.getMessage()));
+                    reply = null;
+                } catch (IllegalArgumentException ambiguous) {
+                    if (!providerUnavailable(resolver, dest)) throw ambiguous;
+                    debugLog("[done] provider unavailable; try relay");
+                    reply = null;
+                }
+                // A non-null business reply is final for this attempt, including permission denial / pending.
+                if (reply != null) {
+                    outcome = reply.getString("code", "unknown");
+                    ok = acknowledged(reply);
+                } else {
+                    outcome = "relay";
+                    ok = finishViaRelay(app, kind, id, elapsed, daily);
+                }
+            } catch (ReflectiveOperationException | RemoteException | RuntimeException | LinkageError failure) {
+                outcome = failure.getClass().getSimpleName();
+                debugLog("[done] delivery error=" + outcome);
+                // No ACK: retry only on a later eligible heartbeat, never on the UI thread.
+            } finally {
+                debugLog("[done] delivery flow=" + kind + " ack=" + ok + " code=" + outcome);
+                synchronized (this) {
+                    history.put(id, ok ? Long.MAX_VALUE : SystemClock.elapsedRealtime() + 10000L);
+                    if (history.size() > 128) history.remove(history.keySet().iterator().next());
+                    pending.remove(id);
+                }
+            }
+        }
+    }
+
+    private static boolean providerUnavailable(ContentResolver resolver, Uri dest) {
+        ContentProviderClient probe;
+        try { probe = resolver.acquireUnstableContentProviderClient(dest); }
+        catch (SecurityException inaccessible) { return true; }
+        if (probe == null) return true;
+        probe.release();
+        return false;
+    }
+
+    private static boolean acknowledged(Bundle reply) {
+        return reply != null && reply.getBoolean("ok") && reply.getBoolean("ack");
+    }
+
+    private static final class RelayResult extends BroadcastReceiver {
+        final CountDownLatch ready = new CountDownLatch(1);
+        Bundle extras;
+        int resultCode;
+        @Override public void onReceive(Context context, Intent intent) {
+            try { resultCode = getResultCode(); if (resultCode == -1) extras = getResultExtras(false); }
+            catch (RuntimeException | LinkageError ignored) { }
+            finally { ready.countDown(); }
+        }
+    }
+
+    private static final String FINISH_DESCRIPTOR = "io.eta.quarkfarm.autodone.v1";
+    private static boolean finishViaRelay(Context app, String kind, String id, long elapsed, long daily)
+            throws ReflectiveOperationException, RemoteException {
+        RelayResult finalReceiver = new RelayResult();
+        Intent intent = new Intent("io.eta.quarkfarm.action.AUTO_DONE_BIND")
+                .setComponent(new ComponentName("io.eta.quarkfarm", "io.eta.quarkfarm.DoneProvider$CompletionRelay"))
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+        debugLog("[done] relay send=" + intent);
+        app.sendOrderedBroadcast(intent, null, finalReceiver, null, 0, null, null);
+        try { if (!finalReceiver.ready.await(2, TimeUnit.SECONDS)) { debugLog("[done] relay receiver timeout"); return false; } }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); debugLog("[done] relay interrupted"); return false; }
+        Bundle extras = finalReceiver.extras;
+        if (extras == null) { debugLog("[done] relay no endpoint result code=" + finalReceiver.resultCode); return false; }
+        extras.setClassLoader(null);
+        extras.setClassLoader(null);
+        Object value = Bundle.class.getMethod("getBinder", String.class).invoke(extras, "endpoint");
+        if (!(value instanceof IBinder)) { debugLog("[done] relay missing binder endpoint"); return false; }
+        IBinder endpoint = (IBinder) value;
+        if (!FINISH_DESCRIPTOR.equals(endpoint.getInterfaceDescriptor())) { debugLog("[done] relay descriptor mismatch"); return false; }
+        boolean ping = relayPing(endpoint);
+        if (!ping) { debugLog("[done] relay ping rejected"); return false; }
+        String result = relayFinish(endpoint, kind, id, elapsed, daily);
+        boolean finished = result != null && result.startsWith("ack:");
+        debugLog("[done] relay finish result=" + (result == null ? "protocol_error" : result));
+        return finished;
+    }
+
+    private static final int RELAY_PING = 1, RELAY_FINISH = 2;
+    private static boolean relayPing(IBinder endpoint) throws RemoteException {
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(FINISH_DESCRIPTOR);
+            if (!endpoint.transact(RELAY_PING, data, reply, 0) || reply.hasFileDescriptors() || reply.dataAvail() < 2 * Integer.BYTES) return false;
+            reply.readException();
+            return reply.dataAvail() == 2 * Integer.BYTES && reply.readInt() == 1 && reply.readInt() == 1;
+        } finally { reply.recycle(); data.recycle(); }
+    }
+    private static String relayFinish(IBinder endpoint, String kind, String id, long elapsed, long daily) throws RemoteException {
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(FINISH_DESCRIPTOR);
+            data.writeString(kind); data.writeString(id); data.writeLong(elapsed); data.writeLong(daily);
+            if (!endpoint.transact(RELAY_FINISH, data, reply, 0) || reply.hasFileDescriptors() || reply.dataAvail() < Integer.BYTES) return null;
+            reply.readException();
+            if (reply.dataAvail() == Integer.BYTES) return reply.readInt() == 1 ? "ack:legacy" : "nack:legacy";
+            if (reply.dataAvail() < Integer.BYTES) return null;
+            int bit = reply.readInt();
+            String reason = reply.readString();
+            if (reply.dataAvail() != 0) return null;
+            return (bit == 1 ? "ack:" : "nack:") + String.valueOf(reason);
+        } finally { reply.recycle(); data.recycle(); }
+    }
+
+    private final class Session implements Runnable, View.OnAttachStateChangeListener {
+        final WeakReference<View> ref;
+        final Page page;
+        final FinishSlot finish;
+        final Method eval, url;
+        boolean closed, reading;
+        int ticket;
+        long readAt;
+
+        Session(View view, Page page, Method eval, Method url) {
+            ref = new WeakReference<>(view); this.page = page; this.eval = eval; this.url = url;
+            finish = page == Page.FARM ? farmFinish : welfareFinish;
+        }
+
+        private boolean current(View view) throws ReflectiveOperationException {
+            return !closed && view.getWindowToken() != null && sessions.get(view) == this
+                    && pageFor((String) url.invoke(view)) == page;
+        }
+
+        private boolean foreground(View view) {
+            return view.getWindowVisibility() == View.VISIBLE && view.isShown() && view.hasWindowFocus();
+        }
+
+        private void readDone(View view) throws ReflectiveOperationException {
+            long now = SystemClock.elapsedRealtime();
+            if (!foreground(view) || (reading && now - readAt < READ_TIMEOUT_MS)) return;
+            reading = true; readAt = now;
+            final int request = ++ticket;
+            eval.invoke(view, finish.reader, (ValueCallback<String>) value -> {
+                if (closed || request != ticket) return;
+                reading = false;
+                if (value == null || value.length() < 28 || value.length() > MAX_FIFO_CHARS + 2) return;
+                View live = ref.get();
+                if (live == null) return;
+                try {
+                    if (current(live) && foreground(live)) {
+                        boolean accepted = finish.accept(live, value);
+                        if (accepted) debugLog("[done] receipt accepted page=" + page.name().toLowerCase(java.util.Locale.ROOT));
+                    }
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                    debugLog("[done] receipt read failed=" + failure.getClass().getSimpleName());
+                }
+            });
+        }
+
+        @Override public void run() {
+            View view = ref.get();
+            if (view == null || closed) return;
+            try {
+                if (!current(view)) { debugLog("[done] collector stopped: page changed/detached"); stop(view); return; }
+                readDone(view);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                reading = false; debugLog("[done] poll error=" + failure.getClass().getSimpleName());
+            }
+            if (!closed && !view.postDelayed(this, POLL_MS)) stop(view);
+        }
+
+        void stop(View view) {
+            if (closed) return;
+            closed = true; ++ticket;
+            view.removeCallbacks(this);
+            view.removeOnAttachStateChangeListener(this);
+            sessions.remove(view, this);
+        }
+        @Override public void onViewDetachedFromWindow(View view) { stop(view); }
+        @Override public void onViewAttachedToWindow(View view) { }
+    }
+}

@@ -25,9 +25,9 @@ assert.ok(entry.includes('addDoneBridge(view,') && entry.includes('QfpDone') && 
 assert.ok(transport.includes('boolean requestScan(View view)') && transport.includes('session.readDone(view)'), 'wake-up does an immediate guarded DOM read');
 const farm = fs.readFileSync(path.join(root, 'farm.js'), 'utf8');
 const welfare = fs.readFileSync(path.join(root, 'welfare.js'), 'utf8');
-assert.equal((farm.match(/v0\.1\.168/g) || []).length, 1, 'farm source carries stable 0.1.168');
+assert.equal((farm.match(/v0\.1\.169/g) || []).length, 1, 'farm source carries dev 0.1.169');
 assert.doesNotMatch(farm, /v0\.1\.167/, 'farm source has no pre-stable version');
-assert.equal((welfare.match(/const VERSION = '0\.5\.63';/g) || []).length, 1, 'welfare source carries stable 0.5.63');
+assert.equal((welfare.match(/const VERSION = '0\.5\.65';/g) || []).length, 1, 'welfare source carries dev 0.5.65');
 assert.doesNotMatch(welfare, /const VERSION = '0\.5\.62';/, 'welfare source has no pre-stable version');
 assert.ok(welfare.includes('window.QfpDone.autoDone()'), 'welfare completion also wakes the native transport');
 assert.ok(welfare.includes("return 'WFP_REUSED';"), 'same-document welfare injection reuses one runtime');
@@ -51,7 +51,7 @@ const build = fs.readFileSync(path.join(root, 'build.sh'), 'utf8');
 assert.match(build, /Entry\.java DoneProvider\.java DoneTransport\.java/);
 assert.match(build, /node test-notify-native\.cjs/);
 assert.doesNotMatch(build, /unzip|apktool|jadx|adb|pm install/);
-console.log('PASS direct completion wake-up + guarded receipt read; DoneProvider byte-identical to reference');
+console.log('PASS direct completion wake-up + guarded receipt read; DoneProvider audited core invariants + optional daily-total extension');
 
 // Ask pack.py for its in-memory binary XML. Nothing is packed or read from an APK.
 const manifest = execFileSync('python3', ['-B', '-c',
@@ -105,7 +105,7 @@ function checkManifest(buf) {
   }
   assert.equal(stack.length, 0);
   const child = (n, tag) => n.children.filter(x => x.tag === tag);
-  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:204, versionName:'0.2.4'});
+  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:207, versionName:'0.2.7-dev'});
   assert.deepEqual(child(tree, 'uses-sdk')[0].attrs, {minSdkVersion:24, targetSdkVersion:34});
   assert.deepEqual(child(tree, 'uses-permission').map(x => x.attrs.name),
     ['android.permission.POST_NOTIFICATIONS','android.permission.RECEIVE_BOOT_COMPLETED']);
@@ -183,10 +183,10 @@ checkResources(arsc);
 console.log('PASS in-memory resources.arsc: package 0x7f, drawable 0x02/entry 0, five density paths, entriesStart=88');
 
 const packSource = fs.readFileSync(path.join(root, 'pack.py'), 'utf8');
-assert.match(packSource, /MODULE_VERSION_CODE = 204/);
-assert.match(packSource, /MODULE_VERSION_NAME = "0\.2\.4"/);
-assert.match(packSource, /FARM_VERSION = "0\.1\.168"/);
-assert.match(packSource, /WELFARE_VERSION = "0\.5\.63"/);
+assert.match(packSource, /MODULE_VERSION_CODE = 207/);
+assert.match(packSource, /MODULE_VERSION_NAME = "0\.2\.7-dev"/);
+assert.match(packSource, /FARM_VERSION = "0\.1\.169"/);
+assert.match(packSource, /WELFARE_VERSION = "0\.5\.65"/);
 const packedFarm = execFileSync('python3', ['-B', '-c',
   'import runpy,sys; p=runpy.run_path(sys.argv[1],run_name="qfp_pack"); sys.stdout.buffer.write(p["asset_bytes"]("farm.js"))',
   path.join(root, 'pack.py')]);
@@ -379,13 +379,29 @@ public final class TransportCheck {
   static Object field(Object o,String name)throws Exception {Field f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(o);}
   static void ok(boolean b){checks++;if(!b)throw new AssertionError("check "+checks);}
   static void eq(Object a,Object b){checks++;if(!Objects.equals(a,b))throw new AssertionError("check "+checks+": "+a+" != "+b);}
-  static Object create()throws Exception {Constructor<?> c=TYPE.getDeclaredConstructor();c.setAccessible(true);Object t=c.newInstance();transports.add(t);return t;}
+  static long wall=System.currentTimeMillis();
+  static final class Manual extends ScheduledThreadPoolExecutor {
+    final Map<Runnable,Long> delayed=new LinkedHashMap<>();
+    Manual(){super(1,r->{Thread t=new Thread(r,"QFP-finish");t.setDaemon(true);return t;});setMaximumPoolSize(1);}
+    @Override public synchronized ScheduledFuture<?> schedule(Runnable r,long delay,TimeUnit unit){
+      if(delay<=0)return super.schedule(r,0,unit);
+      delayed.put(r,SystemClock.now+unit.toMillis(delay));return null;
+    }
+    synchronized void due(){for(Runnable r:new ArrayList<>(delayed.keySet()))if(delayed.get(r)<=SystemClock.now){delayed.remove(r);super.schedule(r,0,TimeUnit.MILLISECONDS);}}
+  }
+  static Object create()throws Exception {
+    Object t;
+    try {Constructor<?> c=TYPE.getDeclaredConstructor(ScheduledThreadPoolExecutor.class,java.util.function.LongSupplier.class,java.util.function.LongSupplier.class);
+      c.setAccessible(true);t=c.newInstance(new Manual(),(java.util.function.LongSupplier)()->wall,(java.util.function.LongSupplier)()->SystemClock.now);
+    } catch(NoSuchMethodException old) {Constructor<?> c=TYPE.getDeclaredConstructor();c.setAccessible(true);t=c.newInstance();}
+    transports.add(t);return t;
+  }
   static ThreadPoolExecutor pool(Object t)throws Exception{return (ThreadPoolExecutor)field(t,"deliveries");}
-  static void idle(Object t)throws Exception {pool(t).submit(()->{}).get(6,TimeUnit.SECONDS);}
+  static void idle(Object t)throws Exception {for(int i=0;i<2;i++){if(pool(t) instanceof Manual)((Manual)pool(t)).due();pool(t).submit(()->{}).get(6,TimeUnit.SECONDS);}}
   static void observe(Object t,WebView v)throws Exception {Method m=TYPE.getDeclaredMethod("observe",android.view.View.class,Method.class,Method.class);m.setAccessible(true);
     m.invoke(t,v,WebView.class.getMethod("evaluateJavascript",String.class,ValueCallback.class),WebView.class.getMethod("getUrl"));}
   static WebView view(Object t,String url)throws Exception {WebView v=new WebView();v.url=url;observe(t,v);return v;}
-  static String id(){return String.format(Locale.US,"%024x",++sequence);}
+  static String id(){return String.format(Locale.US,"%012x%012x",wall,++sequence);}
   static String receipt(String id,long ms){return "\""+id+":"+ms+":7\"";}
   static String legacy(String id,long ms){return "\""+id+":"+ms+"\"";}
   static String fresh(WebView v){String id=id();v.receipt=receipt(id,0);return id;}
@@ -423,6 +439,21 @@ public final class TransportCheck {
     w.receipt=receipt(ids.get(0),0);send(t,w);eq(calls.size(),9);ok(acked(t,true,ids.get(0)));eq(relay.binds,0);
     System.out.println("PASS collector: no idle worker, one heartbeat/View, whole FIFO validation, 8 ordered receipts, cross-View dedup and separate flows");
 
+    // Behavior gate: no more DOM reads after admission, including unavailable endpoint and real relay timeout.
+    for(String loss:new String[]{"hide","detach","nav","timeout"}){
+      Object independent=create();WebView page=view(independent,F);String run=fresh(page);
+      mode="null";relay.mode=loss.equals("timeout")?"hold":"no-extras";
+      int before=calls.size();tick(page);Runnable late=loss.equals("timeout")?relay.take():null;idle(independent);
+      eq(calls.size(),before+1);ok(!acked(independent,false,run));
+      WebView duplicate=view(independent,F);duplicate.receipt=page.receipt;send(independent,duplicate);eq(calls.size(),before+1);
+      page.shown=false;page.url="https://other.invalid/";page.detachNow();duplicate.detachNow();
+      if(late!=null)late.run();
+      mode="ack";SystemClock.now+=10000;idle(independent); // Deliberately NO tick/requestScan.
+      eq(calls.size(),before+2);ok(acked(independent,false,run));
+      SystemClock.now+=10000;idle(independent);eq(calls.size(),before+2);
+    }
+    System.out.println("PASS autonomous retry after no endpoint/timeout and hide/detach/navigation, cross-View dedup, ACK cancels without more ticks");
+
     for(String m:new String[]{"pending","ok-false","malformed"}){
       mode=m;String r=fresh(f);int before=relay.binds;send(t,f);ok(!acked(t,false,r));eq(relay.binds,before);
       int n=calls.size();send(t,f);eq(calls.size(),n);SystemClock.now+=9999;send(t,f);eq(calls.size(),n);
@@ -431,15 +462,15 @@ public final class TransportCheck {
     for(String m:new String[]{"security","iae-absent","null","iae-present"}){
       mode=m;relay.mode="ok";String r=fresh(f);int b=relay.binds, releases=ContentProviderClient.released;send(t,f);
       eq(relay.binds,b+(m.equals("iae-present")?0:1));eq(acked(t,false,r),!m.equals("iae-present"));
-      if(m.equals("iae-present"))eq(ContentProviderClient.released,releases+1);
+      if(m.equals("iae-present")){eq(ContentProviderClient.released,releases+1);mode="ack";SystemClock.now+=10000;idle(t);}
     }
     mode="null";
     for(String m:new String[]{"code-zero","no-extras","missing-key","wrong-type","wrong-descriptor","descriptor-dead","send-denied",
       "ping-unhandled","ping-version","ping-short","ping-denied","ping-nonbit","ping-tail", "finish-dead","finish-unhandled",
       "finish-empty","finish-exception","finish-short","finish-zero","finish-nonbit","finish-tail","finish-fd","ok"}){
-      relay.mode=m;String r=fresh(f);send(t,f);eq(acked(t,false,r),m.equals("ok"));eq(Parcel.live.get(),0);
+      relay.mode=m;mode="null";String r=fresh(f);send(t,f);eq(acked(t,false,r),m.equals("ok"));eq(Parcel.live.get(),0);mode="ack";SystemClock.now+=10000;idle(t);
     }
-    relay.mode="hold";String late=fresh(f);tick(f);Runnable callback=relay.take();idle(t);ok(!acked(t,false,late));
+    mode="null";relay.mode="hold";String late=fresh(f);tick(f);Runnable callback=relay.take();idle(t);ok(!acked(t,false,late));
     int descriptors=relay.descriptors;callback.run();eq(relay.descriptors,descriptors);ok(!acked(t,false,late));
     mode="ack";SystemClock.now+=10000;send(t,f);ok(acked(t,false,late));
     eq(relay.faults,Collections.emptyList());eq(Parcel.live.get(),0);
@@ -462,9 +493,30 @@ public final class TransportCheck {
     WebView failure=view(t,F);fresh(failure);failure.failRead=true;send(t,failure);int reads=failure.probes.size();failure.failRead=false;send(t,failure);eq(failure.probes.size(),reads+1);
     System.out.println("PASS collector lifecycle: hidden/foreign/navigation/detach blocked, stale callbacks ignored, missing-callback watchdog recovers; no asset reinjection or keep-screen changes");
 
+    // Completion time, not read time: an old start + elapsed leaves only 5 seconds.
+    Object expiry=create();WebView ev=view(expiry,F);mode="null";relay.mode="no-extras";
+    String aged=String.format(Locale.US,"%012x%012x",wall-130000,++sequence);ev.receipt=receipt(aged,15000);
+    int expiryCalls=calls.size();send(expiry,ev);eq(calls.size(),expiryCalls+1);ev.detachNow();
+    SystemClock.now+=4999;idle(expiry);eq(calls.size(),expiryCalls+1);
+    SystemClock.now++;idle(expiry);eq(calls.size(),expiryCalls+1);eq(((Set<?>)field(field(expiry,"farmFinish"),"pending")).size(),0);
+    Object wallExpiry=create();WebView we=view(wallExpiry,F);fresh(we);send(wallExpiry,we);int wallCalls=calls.size();
+    wall+=120001;SystemClock.now+=10000;idle(wallExpiry);eq(calls.size(),wallCalls);wall-=120001;
+    Object attempts=create();WebView av=view(attempts,F);fresh(av);send(attempts,av);int attemptCalls=calls.size();
+    wall-=600000;for(int i=0;i<13;i++){SystemClock.now+=10000;idle(attempts);}wall+=600000;
+    eq(calls.size(),attemptCalls+11);eq(((Set<?>)field(field(attempts,"farmFinish"),"pending")).size(),0);
+    System.out.println("PASS completion+120s expiry, wall-clock expiry, backward-wall monotonic deadline and 12-attempt bound without ticks");
+    mode="ack";
+
     Object bounded=create();WebView bf=view(bounded,F),bw=view(bounded,W);List<String> fi=new ArrayList<>(),wi=new ArrayList<>();
     for(int i=0;i<8;i++){fi.add(id()+":0:1");wi.add(id()+":0:1");}bf.receipt="\""+String.join(",",fi)+"\"";bw.receipt="\""+String.join(",",wi)+"\"";
     block=new CountDownLatch(1);tick(bf);tick(bw);tick(bf);tick(bw);
+    eq(((Set<?>)field(field(bounded,"farmFinish"),"pending")).size(),8);eq(((Set<?>)field(field(bounded,"welfareFinish"),"pending")).size(),8);
+    // Concurrent reads cannot admit a ninth receipt to either flow while all 16 are active.
+    List<Thread> racers=new ArrayList<>();List<Throwable> errors=new CopyOnWriteArrayList<>();
+    for(int i=0;i<24;i++){final boolean wf=i%2==0;final String candidate=receipt(id(),0);
+      Thread race=new Thread(()->{try{Object slot=field(bounded,wf?"welfareFinish":"farmFinish");Method accept=slot.getClass().getDeclaredMethod("accept",android.view.View.class,String.class);accept.setAccessible(true);accept.invoke(slot,new WebView(),candidate);}catch(Throwable e){errors.add(e);}});
+      racers.add(race);race.start();}
+    for(Thread race:racers)race.join();eq(errors.size(),0);
     eq(((Set<?>)field(field(bounded,"farmFinish"),"pending")).size(),8);eq(((Set<?>)field(field(bounded,"welfareFinish"),"pending")).size(),8);
     ok(pool(bounded).getQueue().size()<=16);eq(pool(bounded).getMaximumPoolSize(),1);
     block.countDown();block=null;idle(bounded);eq(history(bounded,false).size(),8);eq(history(bounded,true).size(),8);
@@ -477,6 +529,20 @@ public final class TransportCheck {
 }`);
   run('javac', [...jc, '-cp', [prod,jar,api,compat].join(path.delimiter), '-d', mock, ...shims, check]);
   run('java', ['-cp', [mock,prod,jar,api,compat].join(path.delimiter), 'TransportCheck']);
+  const original = fs.readFileSync(path.join(root, 'fixtures/DoneTransport-heartbeat.java'), 'utf8');
+  assert(original.includes('retry only on a later eligible heartbeat'), 'old-code regression fixture must exist');
+  {
+    const mutant = path.join(work, 'old-transport'); fs.mkdirSync(mutant);
+    const oldSource = put('old-source/DoneTransport.java', original);
+    run('javac', [...jc, '-cp', [mock,prod,jar,api,compat].join(path.delimiter), '-d', mutant, oldSource]);
+    const rejected = spawnSync('java', [...jvm, '-cp', [mutant,mock,prod,jar,api,compat].join(path.delimiter), 'TransportCheck'], {cwd:work,encoding:'utf8',timeout:15000});
+    assert(!rejected.error, 'old implementation mutant must terminate, not time out');
+    assert.notEqual(rejected.status, 0, 'old heartbeat-only implementation must fail autonomous retry');
+    assert.match(rejected.stderr, /AssertionError/);
+    assert.match(rejected.stdout, /PASS collector:/, 'mutant reaches behavioral lifecycle test, not a source regex or compilation failure');
+    assert.doesNotMatch(rejected.stdout, /PASS autonomous retry/);
+    console.log('PASS original heartbeat-only implementation rejected by executable no-more-ticks retry regression');
+  }
   const dex = path.join(work, 'dex'); fs.mkdirSync(dex);
   const classes = [];
   function collect(dir) { for (const e of fs.readdirSync(dir, {withFileTypes:true})) {

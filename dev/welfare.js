@@ -2,7 +2,7 @@
  * 夸克福利中心 · 协议实现（A 层）
  *
  * 作用域：https://b.quark.cn/apps/qk_rewards_center/#/...
- * 签到视频使用原页观看入口；不读写无障碍节点。
+ * 签到使用抓包确认的视频 complete → VIDEO 登记；不读写无障碍节点。
  *
  * 信息来源（均来自线上 bundle 与实机抓包，非猜测）：
  *   - 服务配置：863.c6194e.js
@@ -11,7 +11,7 @@
  *
  * 默认行为：加载后只跑只读链路（home / signin/query / resource），
  * 写操作必须在控制台显式调用：
- *   __welfare.run('signin')   每日签到，并提示已勾选的签到视频
+ *   __welfare.run('signin')   已勾选的签到视频 complete → VIDEO 登记
  *   __welfare.run('videos')   只做激励视频任务
  *   __welfare.run('full')     签到 + 视频任务
  *   __welfare.stop()          立即停止后续步骤（已发出的请求不回滚）
@@ -39,7 +39,7 @@
     return 'WFP_REUSED';
   }
 
-  const VERSION = '0.5.63';
+  const VERSION = '0.5.65';
   const CORAL_HOST = 'https://coral2.quark.cn';
   const BAXIA_HOST = 'https://coral3.quark.cn';
   const API = '/quark/welfare/v5';
@@ -236,8 +236,10 @@
     return stats;
   }
 
+  // document 内只记签到来源 ID，用于拒绝 generic 写入；绝不用它代替当次 query 的执行参数。
+  const signinSourceIds = new Set();
   const state = {
-    todaySigned: null,
+    todaySigned: null, signDays: null, signinTaskId: null,
     running: false,
     stop: false,
     logs: [],
@@ -615,6 +617,7 @@
     } else if (opt.method === 'POST') {
       headers['x-bx-sign-template'] = SIGN_TEMPLATE_HEADER;
     }
+    if (typeof opt.beforeSend === 'function') await opt.beforeSend();
     const url = opt.host + opt.path + '?' + buildQuery(params);
     const result = await http(opt.method, url, {headers, body: opt.body});
     const hdr = {method: opt.method, path: opt.path, code: codeOf(result), success: ok(result)};
@@ -664,7 +667,7 @@
     options = options || {};
     const mode = options.mode || 'NORMAL';
     return callApi({
-      host: BAXIA_HOST, path: API + '/signin/sign', method: 'POST',
+      host: BAXIA_HOST, path: API + '/signin/sign', method: 'POST', beforeSend: options.beforeSend,
       params: id => {
         const p = {appId: CFG.appId, ut: id.ut, kps: id.kps, signinCode: CFG.signInCode,
           timestamp: Date.now(), requestId: Date.now() + '_' + uuid(), mode: mode};
@@ -683,9 +686,9 @@
   //   4) 广告回调会生成 publishId，客户端在 complete/award 时回传；
   //   5) 可重复任务的响应带 nextTask（同 tid、times+1），当日上限在 dayTimes.target。
   // extraParams：追加到 query 但不参与签名的参数（如 biz_award_type=video）
-  function trigger(tid, type, value, publishId, ext, extraParams) {
+  function trigger(tid, type, value, publishId, ext, extraParams, beforeSend) {
     return callApi({
-      host: BAXIA_HOST, path: API + '/trigger', method: 'POST',
+      host: BAXIA_HOST, path: API + '/trigger', method: 'POST', beforeSend,
       params: id => {
         const p = {appId: CFG.appId, moduleCode: CFG.taskModuleCode, kps: id.kps,
           tid: tid, type: type || 'complete', value: value === undefined ? 1 : value,
@@ -916,7 +919,7 @@
   }
   // ---------------- 运行器 ----------------
   function newReport(mode) {
-    return {version: VERSION, mode: mode, runId: uuid(), startedAt: new Date().toISOString(),
+    return {version: VERSION, mode: mode, runId: uuid(), signinDay: today(), startedAt: new Date().toISOString(),
       finishedAt: null, steps: [], ok: true, stopReason: null, rewards: []};
   }
   function record(report, name, result, note) {
@@ -997,57 +1000,186 @@
       coinBalance: homeData && homeData.data ? homeData.data.coinBalance : null,
       cashBalance: homeData && homeData.data ? homeData.data.cashBalance : null,
       minConvertCoin: homeData && homeData.data ? homeData.data.minConvertCoin : null,
-      todaySigned: signinData && signinData.data ? signinData.data.todaySigned : null,
-      signDays: signinData && signinData.data ? [signinData.data.completeDays, signinData.data.signDays] : null,
+      todaySigned: null, signDays: null,
       videoTasks: null
     };
-    // 签到状态落 state：只读结果决定「单独签到」按钮是否可点。
-    if (report.snapshot.todaySigned === true) state.todaySigned = true;
-    else if (report.snapshot.todaySigned === false) state.todaySigned = false;
-    state.taskList = listVideoTasks(resourceData, signinData);
+    state.taskList = listVideoTasks(resourceData, ok(signinData) ? signinData : null);
+    applySigninState(signinData, report);
     state.taskListReady = ok(resourceData) || state.taskList.length > 0;
     updateSelectedTaskCounts(report.snapshot);
     dumpTasksDigest(resourceData);
     log('快照：金币 ' + report.snapshot.coinBalance +
-      ' · 签到 ' + (report.snapshot.todaySigned ? '已完成' : '未完成') +
+      ' · 签到 ' + signinStatusLabel(report.snapshot.todaySigned) +
       ' · 待做任务 ' + (report.snapshot.videoTasks === null ? '-' : report.snapshot.videoTasks) + ' 条');
     return report.snapshot;
   }
 
-  // 每日签到与视频观看分别确认；已签到也可继续检查勾选的签到视频。
-  async function runSignin(report, id) {
-    const query = await signinQuery();
-    record(report, 'signin-query', {ok: ok(query), code: codeOf(query)});
-    if (!ok(query)) return;
-    const data = query.data || {};
-    if (!data.todaySigned) {
-      if (ledgerHas('signin')) {
-        log('签到台账存在，但服务端仍未签到；本次不重复提交');
-        return record(report, 'signin', {ok: false, code: 'LEDGER_SERVER_UNCONFIRMED'});
-      }
-      if (!(await sameIdentity(id))) {
-        state.stop = true;
-        return record(report, 'signin', {ok: false, error: '账号变化'});
-      }
-      const result = await guard('signin', report, () => signinSign());
-      if (!result || !ok(result)) return;
-      ledgerMark('signin', null, {at: Date.now(), code: 'OK'});
-      state.todaySigned = true;
-      log('日签提交成功：' + brief(result.data && result.data.signDate) +
-        ' · 连续 ' + (result.data && result.data.state && result.data.state.currentStreak) + ' 天');
-      return record(report, 'signin', {ok: true, code: 'OK'});
+  // query 的状态在 data，VIDEO 登记的状态在 data.state；外层 OK 本身不是签到凭据。
+  function signinState(result) {
+    const data = result && result.data;
+    if (!data || typeof data !== 'object') return null;
+    const merged = Object.assign({}, data, data.state && typeof data.state === 'object' &&
+      !Array.isArray(data.state) ? data.state : {});
+    delete merged.state;
+    return merged;
+  }
+  function signinStatusLabel(value) {
+    return value === true ? '已完成' : value === false ? '未完成' : '未确认';
+  }
+  function applySigninState(result, report) {
+    const data = ok(result) ? signinState(result) : null;
+    state.todaySigned = data && typeof data.todaySigned === 'boolean' ? data.todaySigned : null;
+    state.signDays = data ? [data.completeDays ?? null, data.signDays ?? data.currentStreak ?? null] : null;
+    if (report) {
+      if (!report.snapshot) report.snapshot = {};
+      report.snapshot.todaySigned = state.todaySigned;
+      report.snapshot.signDays = state.signDays;
+      report.signinConfirmed = state.todaySigned === true; // 新 query 可恢复确认，但不解除 held/writes。
     }
-    log('服务端确认今日已签到');
-    state.todaySigned = true;
-    ledgerMark('signin', null, {at: Date.now(), code: 'ALREADY'});
-    return record(report, 'signin', {ok: true, code: 'ALREADY'});
+    state.signinTaskId = data ? taskSelectionId(data.videoTaskId) : null;
+    for (const source of [data && data.videoTaskId, data && data.videoTask]) {
+      const tid = taskSelectionId(source);
+      if (tid) signinSourceIds.add(tid);
+    }
+    if (data && data.videoTask) {
+      const rows = listVideoTasks(null, {data});
+      // query/sign 的视频对象比 resource 同 id 的副本新；动态换 id 也不留下旧签到视频。
+      state.taskList = state.taskList.filter(t => !isSigninVideo(t) &&
+        !rows.some(row => Number(row.id) === Number(t.id))).concat(rows);
+    }
+    state.signinVideoId = null; // 新协议不打开播放器，也不等待原页观看。
+    updateSelectedTaskCounts(report && report.snapshot);
+    return data;
+  }
+  function signinVideoStatus(task) {
+    if (!task || task.state === undefined || task.state === null || task.state === '') return 'unknown';
+    const st = Number(task.state);
+    if (st === 2 || st === 7) return 'done';
+    const progress = task.progress, target = task.target;
+    if (st === 0 && progress !== undefined && progress !== null && progress !== '' &&
+        target !== undefined && target !== null && target !== '' &&
+        Number.isFinite(Number(progress)) && Number(progress) >= 0 &&
+        Number.isFinite(Number(target)) && Number(target) > Number(progress)) return 'pending';
+    return 'unknown';
+  }
+  function holdSignin(report, task, code, note) {
+    report.signinHeld = report.signinHeld || code;
+    holdAutoTask(report, task, {requireSelected: true}, note || code);
+    return record(report, 'signin', {ok: false, code}, note);
+  }
+  // 单独签到、分类、全自动与任务行共用：动态视频 complete(空 body、无 publishId) → VIDEO 登记。
+  // 只读确认可以重复；任一写入失败/结果不明后，本 report 后续轮次绝不重放，也不降级 NORMAL。
+  const signinRuns = new WeakMap();
+  async function runSignin(report, id, options = {}, beforeVideo) {
+    if (signinRuns.has(report)) return signinRuns.get(report);
+    const pending = runSigninChain(report, id, options, beforeVideo);
+    signinRuns.set(report, pending);
+    try { return await pending; } finally { signinRuns.delete(report); }
+  }
+  async function runSigninChain(report, id, options = {}, beforeVideo) {
+    const dayKey = report.signinDay || today();
+    const initial = id || await identity();
+    const idSnap = {kps: initial.kps, ut: initial.ut};
+    const checkContext = async task => {
+      pilotGuard(dayKey, idSnap);
+      await identity(true); // 不依赖五分钟凭证缓存判断写入前后的换号。
+      pilotGuard(dayKey, idSnap);
+      if (beforeVideo) beforeVideo();
+      if (task && !taskSelected(task)) fail('SIGNIN_UNCHECKED', '签到视频已取消勾选，未继续提交');
+    };
+    await checkContext();
+    const query = await guard('signin-query', report, () => signinQuery());
+    await checkContext();
+    const data = applySigninState(query, report);
+    if (!data || typeof data.todaySigned !== 'boolean')
+      return holdSignin(report, null, 'SIGNIN_STATUS_UNKNOWN', '未取得服务端当日签到状态');
+    if (data.todaySigned === true) {
+      report.signinConfirmed = true;
+      ledgerMark('signin', null, {at: Date.now(), code: 'ALREADY'});
+      log('服务端确认今日已签到；不再提交视频或签到');
+      return record(report, 'signin', {ok: true, code: 'ALREADY'});
+    }
+    const tid = taskSelectionId(data.videoTaskId);
+    const task = data.videoTask;
+    if (!tid || !task || taskSelectionId(task) !== tid)
+      return holdSignin(report, task, 'SIGNIN_VIDEO_UNKNOWN', '当次 videoTaskId/视频对象缺失或不匹配');
+    if (options.taskId != null && taskSelectionId(options.taskId) !== tid)
+      return holdSignin(report, task, 'SIGNIN_TASK_CHANGED', '签到任务 id 已变化，请刷新后重试');
+    if (!taskSelected(task))
+      return record(report, 'signin-skip', {ok: true, code: 'UNCHECKED'}, '签到视频未勾选，不提交任何签到写入');
+    if (task.event !== 'quark_motivational_video')
+      return holdSignin(report, task, 'SIGNIN_EVENT_UNSUPPORTED', '未确认的签到视频 event，不走通用任务写入');
+    if (report.signinHeld || heldThisRun(report, task)) return;
+    const status = signinVideoStatus(task);
+    if (status === 'unknown')
+      return holdSignin(report, task, 'SIGNIN_VIDEO_STATUS_UNKNOWN', '签到视频状态未知，不推算完成进度');
+    const writes = report.signinWrites || (report.signinWrites = {});
+    if (status === 'pending') {
+      if (writes.complete) return holdSignin(report, task, 'SIGNIN_WRITE_HELD', '本轮视频已提交，不自动重放');
+      await checkContext(task);
+      writes.complete = true;
+      const complete = await guard('signin-video:' + tid + '#complete', report,
+        () => trigger(Number(tid), 'complete', 1, undefined, undefined, undefined, () => checkContext(task)));
+      // 奖励是这次请求的真实回执；即使随后停止/取消/换号，也不丢掉已返回的金额。
+      const rewards = ok(complete) ? rewardList(complete).filter(positiveReceipt) : [];
+      if (rewards.length) {
+        report.taskRewards = report.taskRewards || {};
+        report.taskRewards[tid] = (report.taskRewards[tid] || 0) +
+          rewards.reduce((sum, r) => sum + Number(r.amount), 0);
+      }
+      await checkContext(task);
+      if (!complete || !ok(complete))
+        return holdSignin(report, task, 'SIGNIN_VIDEO_UNCONFIRMED', '视频提交失败或结果未知，本轮不重试');
+      const cdata = complete.data || {}, cur = cdata.curTask;
+      const curState = cur && cur.state != null ? Number(cur.state) : Number(cdata.state);
+      const progress = cur && cur.progress;
+      const target = cur && cur.target != null ? cur.target : task.target;
+      const progressDone = progress !== undefined && progress !== null && progress !== '' &&
+        Number.isFinite(Number(progress)) && Number.isFinite(Number(target)) && Number(target) > 0 &&
+        Number(progress) >= Number(target);
+      const confirmed = cur && taskSelectionId(cur) === tid &&
+        (curState === 2 || curState === 7) && progressDone;
+      const fresh = cur && taskSelectionId(cur) === tid ? Object.assign({}, task, cur) : task;
+      if (fresh !== task) {
+        if (Number.isFinite(curState)) fresh.state = curState;
+        applySigninState({success: true, code: 'OK', data: Object.assign({}, data, {videoTask: fresh})}, report);
+      }
+      if (!confirmed || !rewards.length)
+        return holdSignin(report, task, 'SIGNIN_VIDEO_UNCONFIRMED', '未同时确认视频完成状态与实际奖励，不登记 VIDEO');
+      ledgerMark('task', tid, {at: Date.now(), count: Number(fresh.progress) || 1, cap: 1,
+        code: 'OK', lastState: curState});
+      log('签到视频实际奖励：' + rewards.map(r => r.mark + '×' + r.amount).join('、'));
+    }
+    if (writes.sign) return holdSignin(report, task, 'SIGNIN_WRITE_HELD', '本轮 VIDEO 已提交，不自动重放');
+    await checkContext(task);
+    writes.sign = true;
+    const result = await guard('signin-video-sign', report,
+      () => signinSign({mode: 'VIDEO', beforeSend: () => checkContext(task)}));
+    await checkContext(task);
+    if (!result || !ok(result))
+      return holdSignin(report, task, 'SIGNIN_UNCONFIRMED', 'VIDEO 登记失败或结果未知，本轮不重试');
+    const nested = result.data && result.data.state;
+    if (nested && typeof nested.todaySigned === 'boolean') applySigninState(result, report);
+    if (!nested || nested.todaySigned !== true) {
+      const fresh = await guard('signin-confirm', report, () => signinQuery());
+      await checkContext(task);
+      applySigninState(fresh, report);
+    }
+    if (state.todaySigned !== true)
+      return holdSignin(report, task, 'SIGNIN_UNCONFIRMED', '服务端未确认 todaySigned=true，不写签到台账');
+    report.signinConfirmed = true;
+    ledgerMark('signin', null, {at: Date.now(), code: 'VIDEO'});
+    log('服务端确认 VIDEO 签到完成：' + brief(result.data && result.data.signDate));
+    return record(report, 'signin', {ok: true, code: 'VIDEO'});
   }
   function isSigninVideo(t) {
-    return displayTaskModule(t) === '签到' && t.event === 'quark_motivational_video';
+    return !!t && (t.signinSource === true || signinSourceIds.has(taskSelectionId(t)) ||
+      (state.signinTaskId != null && taskSelectionId(t) === state.signinTaskId) ||
+      (displayTaskModule(t) === '签到' && t.event === 'quark_motivational_video'));
   }
   function pendingSigninVideo(t) {
-    return isSigninVideo(t) && taskSelected(t) && Number(t.state) === 0 && !taskIsDone(t) &&
-      effectiveDone(t) < effectiveCap(t, taskProfile(t));
+    return isSigninVideo(t) && taskSelected(t) && state.todaySigned !== true &&
+      t.event === 'quark_motivational_video' && signinVideoStatus(t.raw || t) !== 'unknown';
   }
   function offerSigninVideo(report, task, fromButton) {
     state.signinVideoId = task.id;
@@ -1057,14 +1189,14 @@
     return record(report, 'signin-video', {ok: true, code: 'AWAITING_VIEW'}, note);
   }
   // 「签到」分类任务：与日常/小游戏一键同构，逐条走任务行流程（runOneVideoTask），
-  // 不再只挑一个签到视频。签到视频仍走原页观看，不提交观看结果。
+  // 签到视频由共用日签链处理一次；这里仅保留其余签到分类任务。
   async function runSigninCategoryTasks(report, options = {}) {
     const current = await refreshTaskList({requireSignin: true});
     if (state.stop) return;
     if (!current) return record(report, 'signin-category', {ok: false, code: 'STATUS_UNKNOWN'}, '未取得新的签到任务状态');
     const onlyId = options.taskId == null ? null : Number(options.taskId);
     const list = tasksInDisplayModule(selectedTaskRows(current), '签到').filter(t =>
-      (onlyId === null || Number(t.id) === onlyId) &&
+      !isSigninVideo(t) && (onlyId === null || Number(t.id) === onlyId) &&
       (onlyId !== null || (!taskIsDone(t) && effectiveDone(t) < effectiveCap(t, taskProfile(t)))));
     if (!list.length) return record(report, 'signin-category', {ok: true, code: 'NONE'}, '签到分类没有待办任务');
     log('签到分类：' + list.length + ' 条待提交 → ' +
@@ -1087,11 +1219,13 @@
   // 「签到」分类是唯一业务入口：快捷按钮与全自动不再分别编排日签和分类任务。
   async function runSigninGroup(report, id, options = {}, beforeVideo) {
     if (state.stop) return;
-    const signed = await runSignin(report, id);
+    const signed = await runSignin(report, id, options, beforeVideo);
     if (!signed || !signed.ok || state.stop) return;
-    if (beforeVideo) beforeVideo(); // 全自动在两步之间仍检查账号、日期和页面状态。
-    if (report.snapshot) report.snapshot.todaySigned = true;
-    return runSigninCategoryTasks(report, options);
+    if (beforeVideo) beforeVideo();
+    if (tasksInDisplayModule(state.taskList, '签到').some(t => !isSigninVideo(t) &&
+        taskSelected(t) && (options.taskId == null || Number(t.id) === Number(options.taskId))))
+      await runSigninCategoryTasks(report, options);
+    return signed;
   }
 
   // 激励视频任务
@@ -1118,7 +1252,7 @@
   function listVideoTasks(resourceResult, signinResult) {
     const byId = {};
     const list = [];
-    const push = (t, moduleName) => {
+    const push = (t, moduleName, signinSource = false) => {
       if (!t) return;
       // 上限以服务端 dayTimes.target 为准（会调整），缺失时用画像 cap
       const sourceModule = moduleName || '其他';
@@ -1129,9 +1263,11 @@
       if (exist) {
         // 同一任务可能同时挂在两个模块（1786329：砸金蛋 + 大奖任务）。
         // 大奖任务那份带 publishId=11252，优先用它；否则保留先出现的那份。
-        if (displayModule === '大奖任务' && exist.module !== '大奖任务') {
-          exist.module = '大奖任务';
+        if (signinSource || (displayModule === '大奖任务' && exist.module !== '大奖任务')) {
+          exist.module = displayModule;
           exist.sourceModule = sourceModule;
+          exist.signinSource = signinSource;
+          exist.event = t.event;
           exist.raw = t;
           exist.state = Number(t.state);
           exist.progress = t.progress === undefined ? null : t.progress;
@@ -1153,6 +1289,7 @@
         event: t.event,
         module: displayModule,
         sourceModule: sourceModule,
+        signinSource,
         state: Number(t.state),
         progress: t.progress === undefined ? null : t.progress,
         target: t.target === undefined ? null : t.target,
@@ -1175,8 +1312,9 @@
       const moduleName = (m.attributes && m.attributes.module_name) || '其他';
       (m.taskList || []).forEach(t => { if (taskVisible(t)) push(t, moduleName); });
     });
-    const sv = signinResult && signinResult.data && signinResult.data.videoTask;
-    if (sv && sv.event) push(sv, '签到');
+    const sd = signinState(signinResult);
+    const sv = sd && sd.videoTask;
+    if (sv && sv.event) push(sv, '签到', true);
     return list;
   }
   // 诊断：把全部任务的协议关键字段写进模块日志（Qfp 文件），用于补未抓包任务的画像
@@ -1209,8 +1347,7 @@
         const res = await resource();
         const signin = await signinQuery();
         if (options.requireSignin && (!ok(res) || !ok(signin))) return null;
-        if (ok(signin) && signin.data && typeof signin.data.todaySigned === 'boolean')
-          state.todaySigned = signin.data.todaySigned;
+        applySigninState(signin, state.report);
         if (ok(res)) {
           state.taskList = listVideoTasks(res, ok(signin) ? signin : null);
           state.taskListReady = true;
@@ -1274,10 +1411,11 @@
     if (options.requireSelected && (state.stop || report.stopReason || heldThisRun(report, task))) return;
     const hold = reason => holdAutoTask(report, task, options, reason);
     const noReceipt = items => !items.some(positiveReceipt) && hold('奖励未确认');
-    // 签到视频在原页观看，不从通用任务通道提交观看结果。
+    // 签到任务行也查询当次动态 id，不能绕开 VIDEO 链或走通用 complete→award。
     if (isSigninVideo(task))
-      return pendingSigninVideo(task) ? offerSigninVideo(report, task, options.openSigninVideo === true) : undefined;
+      return runSigninGroup(report, await identity(), Object.assign({}, options, {taskId: task.id}));
     const profile = taskProfile(task);
+    if (!profile) return record(report, 'task:' + task.id, {ok: false, code: 'UNSUPPORTED_TASK'}, '任务来源或事件未确认，不提交');
     // 砸金蛋：走 vault 专用链路（补槽位视频任务 + 摇一次）
     if (profile && profile.vault) {
       await runVaultTask(task, report);
@@ -1594,11 +1732,11 @@
       mods.indexOf(displayTaskModule(t)) >= 0 && !!taskProfile(t) &&
       !taskIsDone(t) && effectiveDone(t) < effectiveCap(t, taskProfile(t)) &&
       !shouldSkipIdleExternalTask(t, {skipJumpZero: true}));
-    return list.length === 0;
+    return state.todaySigned === true && list.length === 0;
   }
   // 全自动：每日签到 + 选中任务分类（签到/大奖/小游戏/搜索/日常），按 3 轮编排。
   async function runWelfarePilot(report, id, options) {
-    const dayKey = today();
+    const dayKey = report.signinDay || today();
     const idSnap = id ? {kps: id.kps, ut: id.ut} : null;
     const gapMin = Number.isSafeInteger(options.gapMin) ? options.gapMin : 5000;
     const gapMax = Number.isSafeInteger(options.gapMax) ? options.gapMax : 9000;
@@ -1679,13 +1817,14 @@
     const report = newReport(mode);
     state.report = report;
     const completionRun = mode === 'full' ? welfareCompletion.begin() : null;
-    let fullReturned = false;
+    let fullReturned = false, runIdentity = null;
     log('开始运行：' + mode + '（版本 ' + VERSION + '）');
     let startCoin = null, completionEndedAt = null, completedCoinBalance = -1;
     try {
       const id = await identity(true);
       // 运行开始时的账号切换只清台账，不阻断本次流程；运行中再次切换才停
       state.accountChanged = false;
+      runIdentity = {kps: id.kps, ut: id.ut}; // finally 仍核对启动身份，不引用后续可变的 state.identity。
       // 记录开始金币（写操作模式结束后对比，判断奖励是否真正到账）
       if (mode !== 'readonly') {
         try {
@@ -1733,26 +1872,16 @@
       report.stopReason = error && error.code ? error.code : 'ERR';
       failLog('运行终止：' + brief(error && error.message || error));
     } finally {
-      report.finishedAt = new Date().toISOString();
-      const held = report.heldTasks && Object.keys(report.heldTasks).length > 0;
-      const completedNormally = mode === 'full' && completionRun && fullReturned &&
-        report.ok === true && !report.stopReason && !state.stop && !state.accountChanged &&
-        state.signinVideoId == null && !held;
-      if (completedNormally) {
-        try { completionEndedAt = typeof performance !== 'undefined' && Number.isFinite(performance.now())
-          ? performance.now() : null; } catch (_) { completionEndedAt = null; }
-      }
-      state.running = false;
-      log('运行结束：' + (report.ok ? '正常' : '异常') + (report.stopReason ? ' · ' + report.stopReason : '') +
-        ' · 步骤 ' + report.steps.length + ' · 奖励 ' + report.rewards.length + ' 条');
-      if (mode !== 'readonly' && (startCoin != null || completedNormally)) {
-        try {
+      // 最后 home 与身份桥也是本轮的一部分：发布/拒绝回执之前始终持有 running 锁。
+      try {
+        if (mode !== 'readonly' && (startCoin != null || (mode === 'full' && completionRun && fullReturned))) {
           const h1 = await home();
-          const endCoin = h1 && h1.data && h1.data.coinBalance != null ? Number(h1.data.coinBalance) : null;
-          if (Number.isFinite(endCoin)) {
+          if (mode === 'full' && !ok(h1)) fail('FINAL_HOME', '最终金币查询未成功，不发布完成回执');
+          const endCoin = ok(h1) && h1.data && h1.data.coinBalance != null ? Number(h1.data.coinBalance) : null;
+          if (endCoin != null && Number.isFinite(endCoin)) {
             if (!report.snapshot) report.snapshot = {};
             report.snapshot.coinBalance = endCoin;
-            if (completedNormally && Number.isSafeInteger(endCoin) && endCoin >= 0) completedCoinBalance = endCoin;
+            if (Number.isSafeInteger(endCoin) && endCoin >= 0) completedCoinBalance = endCoin;
             if (startCoin != null) {
               const delta = endCoin - startCoin;
               log('金币变化：' + startCoin + ' → ' + endCoin + '（' + (delta > 0 ? '+' : '') + delta + '）' +
@@ -1760,25 +1889,54 @@
             }
             try { panelRenderStatus(); } catch (_) {}
           }
-        } catch (_) {}
+        }
+        if (mode === 'full') {
+          if (!runIdentity || state.report !== report || !state.running)
+            fail('RUN_CHANGED', '运行归属已变化，不发布旧完成回执');
+          await identity(true); // home 等待期间可能换号；不能依赖五分钟身份缓存。
+          pilotGuard(report.signinDay, runIdentity);
+          if (state.report !== report || !state.running)
+            fail('RUN_CHANGED', '运行归属已变化，不发布旧完成回执');
+        }
+        // 所有 await 之后才算最终资格；此处到发布没有异步间隙，其余原有门禁一项不减。
+        const held = report.heldTasks && Object.keys(report.heldTasks).length > 0;
+        const completedNormally = mode === 'full' && completionRun && fullReturned &&
+          state.running && state.report === report && report.ok === true && !report.stopReason &&
+          !state.stop && !state.accountChanged && state.signinVideoId == null && !held && !report.signinHeld &&
+          report.signinConfirmed === true && state.todaySigned === true &&
+          report.snapshot && report.snapshot.todaySigned === true;
+        if (completedNormally) {
+          try { completionEndedAt = typeof performance !== 'undefined' && Number.isFinite(performance.now())
+            ? performance.now() : null; } catch (_) { completionEndedAt = null; }
+          let published = false;
+          try { published = welfareCompletion.complete(completionRun, completedCoinBalance, completionEndedAt) === true; } catch (_) {}
+          if (!published) log('全自动未生成完成回执：receipt_publish_failed');
+        } else if (mode === 'full') {
+          const reasons = [];
+          if (!completionRun) reasons.push('receipt_run_unavailable');
+          if (!fullReturned) reasons.push('full_not_returned');
+          if (report.ok !== true) reasons.push('report_not_ok');
+          if (report.stopReason) reasons.push('stop_reason');
+          if (state.stop) reasons.push('stopped');
+          if (state.accountChanged) reasons.push('account_changed');
+          if (state.signinVideoId != null || report.signinHeld || report.signinConfirmed !== true ||
+              state.todaySigned !== true || !report.snapshot || report.snapshot.todaySigned !== true) reasons.push('signin_pending');
+          if (held) reasons.push('held_tasks');
+          log('全自动未生成完成回执：' + (reasons.length ? reasons.join(',') : 'completion_gate'));
+        }
+      } catch (error) {
+        if (mode === 'full') {
+          report.ok = false;
+          report.stopReason = report.stopReason || (error && error.code) || 'FINALIZATION';
+          failLog('全自动未生成完成回执：最终核验失败 · ' + brief(error && error.message || error));
+        }
+      } finally {
+        state.running = false;
+        report.finishedAt = new Date().toISOString();
+        log('运行结束：' + (report.ok ? '正常' : '异常') + (report.stopReason ? ' · ' + report.stopReason : '') +
+          ' · 步骤 ' + report.steps.length + ' · 奖励 ' + report.rewards.length + ' 条');
+        if (state.report === report) try { window.__welfareReport = report; } catch (_) {}
       }
-      if (completedNormally) {
-        let published = false;
-        try { published = welfareCompletion.complete(completionRun, completedCoinBalance, completionEndedAt) === true; } catch (_) {}
-        if (!published) log('全自动未生成完成回执：receipt_publish_failed');
-      } else if (mode === 'full') {
-        const reasons = [];
-        if (!completionRun) reasons.push('receipt_run_unavailable');
-        if (!fullReturned) reasons.push('full_not_returned');
-        if (report.ok !== true) reasons.push('report_not_ok');
-        if (report.stopReason) reasons.push('stop_reason');
-        if (state.stop) reasons.push('stopped');
-        if (state.accountChanged) reasons.push('account_changed');
-        if (state.signinVideoId != null) reasons.push('signin_pending');
-        if (report.heldTasks && Object.keys(report.heldTasks).length) reasons.push('held_tasks');
-        log('全自动未生成完成回执：' + (reasons.length ? reasons.join(',') : 'completion_gate'));
-      }
-      try { window.__welfareReport = report; } catch (_) {}
     }
     return report;
   }
@@ -1937,17 +2095,17 @@
     const s = r && r.snapshot;
     const lines = [];
     lines.push('金币：' + (s && s.coinBalance != null ? s.coinBalance : '—'));
-    lines.push('签到：' + (s ? (s.todaySigned ? '已完成' : '未完成') : '—'));
+    lines.push('签到：' + signinStatusLabel(s && s.todaySigned));
     const p = state.taskProgress;
     lines.push('任务进度：' + (p ? p.done + '/' + p.total : '—'));
     lines.push('待做任务：' + (p ? (p.total - p.done) + ' 条' : '—'));
     const held = r && r.heldTasks ? Object.keys(r.heldTasks).length : 0;
     if (held) lines.push('本次跳过：' + held + ' 项（保留勾选）');
-    if (state.signinVideoId != null) lines.push('签到视频：待原页观看确认');
+    if (state.signinVideoId != null) lines.push('视频签到：待服务端确认');
     if (state.running) lines.push('状态：运行中…');
     else if (!r) lines.push('状态：尚未运行');
     else if (r.stopReason) lines.push('状态：已停止（' + r.stopReason + '）');
-    else if (r.ok && state.signinVideoId != null) lines.push('状态：等待签到视频观看结果');
+    else if (r.ok && state.signinVideoId != null) lines.push('状态：等待视频签到确认');
     else lines.push('状态：' + (r.ok ? (held ? '已结束，有跳过项' : '完成') : '异常') + ' · ' + r.steps.length + ' 步 · 奖励 ' + r.rewards.length + ' 条');
     lines.push('协议参数：ut ' + (state.identity ? '已获取' : '未获取') +
       ' · kps ' + (state.identity ? '已获取' : '未获取') +
@@ -1979,7 +2137,7 @@
     panelRefreshSigninBtn();
   }
   function panelSigninGroup(taskId) {
-    const options = {openSigninVideo: true};
+    const options = {};
     if (taskId != null) options.taskId = taskId;
     return panelRun('signin', options);
   }
@@ -2166,7 +2324,7 @@
       if (t.cap > 1) bits.push('余 ' + remain + ' 次');
       if (t.mark) bits.push(t.mark);
       const profile = taskProfile(t);
-      bits.push(isSigninVideo(t) ? '原页观看' : profile ? (profile.label || '已实测') : '待调试');
+      bits.push(isSigninVideo(t) ? '视频签到' : profile ? (profile.label || '已实测') : '待调试');
       if (profile && profile.awardOnly && Number(t.state) === 0) bits.push('需先跳转完成');
       meta.textContent = bits.join(' · ');
       info.appendChild(name);
@@ -2177,7 +2335,7 @@
       const blocked = [2, 3].indexOf(st) >= 0;
       if (isSigninVideo(t)) {
         const watch = document.createElement('button');
-        watch.className = 'wfp-task-btn'; watch.textContent = '去看视频';
+        watch.className = 'wfp-task-btn'; watch.textContent = '视频签到';
         watch.dataset.unavailable = pendingSigninVideo(t) ? '0' : '1';
         watch.disabled = state.running || watch.dataset.unavailable === '1';
         panelTaskBtns.push(watch);
@@ -2281,7 +2439,7 @@
     return false;
   }
   const AUTO_LABEL = '全自动（最多 3 轮）';
-  const AUTO_HINT = '先每日签到，再按勾选执行；签到视频在原页观看。';
+  const AUTO_HINT = '先查询当日状态，按勾选执行 complete → VIDEO 视频签到，再做其余任务；失败不降级 NORMAL。';
   async function runFullAuto() {
     if (state.running) { panelAppend('[面板] 已有任务在运行'); return; }
     panelAppend('[面板] ' + AUTO_LABEL + '：' + AUTO_HINT);

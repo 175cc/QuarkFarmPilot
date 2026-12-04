@@ -66,7 +66,8 @@ function build(withSign = false, opts = {}) {
           ...(opts.homeExtra || {})}},
         activityData: {tomorrowGift: {todayReceived: true, pointAmount: 1000}}})};
     }
-    if (path === '/task/querySignIn') return {ok: true, status: 200, url, json: async () => ok({todayCompleted: true})};
+    if (path === '/task/querySignIn') return {ok: true, status: 200, url,
+      json: async () => opts.signFail ? {success: false, code: 'FIXTURE_SIGN_READ_ERROR'} : ok({todayCompleted: true})};
     if (path === '/manureHis') {
       const now = Date.now(), yesterday = now - 86400000;
       return {ok: true, status: 200, url, json: async () => ({success: true, code: 'OK', data: [
@@ -97,12 +98,36 @@ async function drive(t, rounds = 400) {
   for (let i = 0; i < rounds; i++) { t.page.elapseTimers(); await new Promise(r => setImmediate(r)); }
 }
 
+function assertFeedback(t, active, keep, label) {
+  for (const [button, red, name] of [[t.pilotStopBtn, active, '停止'], [t.keepBtn, active && keep, '防熄屏']]) {
+    assert.equal(button.style.background || '', red ? '#c62828' : '', label + '：' + name + '背景');
+    assert.equal(button.style.color || '', red ? '#fff' : '', label + '：' + name + '文字');
+  }
+}
+
 (async () => {
   const full = build(true);
+  assertFeedback(full, false, false, '初始空闲');
+  trustedClick(full.keepBtn);
+  assert.match(full.keepBtn.textContent, /开/);
+  assertFeedback(full, false, true, '空闲时单独开防熄屏不标红');
+  trustedClick(full.keepBtn);
+  assert.match(full.keepBtn.textContent, /关/);
   let nativeWakeCount = 0;
   full.page.window.QfpDone = {autoDone() { nativeWakeCount++; }};
   trustedClick(full.pilotBtn);
+  await flush();
+  assert.equal(full.pilotStopBtn.style.background, '#c62828', '全自动运行时停止按钮显示红色');
+  assert.equal(full.keepBtn.style.background, '#c62828', '全自动运行且防熄屏开启时显示红色');
+  assertFeedback(full, true, true, '运行开启');
+  trustedClick(full.keepBtn);
+  assert.match(full.keepBtn.textContent, /关/);
+  assertFeedback(full, true, false, '运行中关闭防熄屏立即复位，停止仍红');
+  trustedClick(full.keepBtn);
+  assert.match(full.keepBtn.textContent, /开/);
+  assertFeedback(full, true, true, '运行中重新开启立即变红');
   await drive(full, 600);
+  assertFeedback(full, false, false, '正常结束颜色复位');
   assert.equal(videoCompletes, 2, '广告/视频应按每日次数刷满 2 次');
   assert.ok(full.posts('/task/triggerTask').length >= 4, '游戏 1 + 去App 1 + 视频 2');
   const idx = id => full.bodies.findIndex(b => b.taskId === id);
@@ -131,6 +156,29 @@ async function drive(t, rounds = 400) {
   assert.equal(halt.posts('/watering').length, 0, '全自动全程不发起任何施肥请求');
   assert.match(halt.pilotResult.textContent, /停止/);
   assert.equal(halt.ui.root.getAttribute('data-qfp-auto-done'), '', 'stopped farm run emits no completion receipt');
+  assertFeedback(halt, false, false, '手动停止后颜色复位');
+
+  const keepHalt = build();
+  trustedClick(keepHalt.keepBtn);
+  trustedClick(keepHalt.pilotBtn);
+  await flush();
+  assertFeedback(keepHalt, true, true, '原本防熄屏开启后运行');
+  trustedClick(keepHalt.pilotStopBtn);
+  await drive(keepHalt, 40);
+  assert.match(keepHalt.keepBtn.textContent, /开/, '停止保留原防熄屏开关');
+  assertFeedback(keepHalt, false, true, '停止即取消红色，不把保留的开关误判为运行');
+  assert.equal(keepHalt.ui.root.getAttribute('data-qfp-auto-done'), '');
+
+  for (const keep of [false, true]) {
+    const failed = build(false, {signFail: true});
+    if (keep) trustedClick(failed.keepBtn);
+    trustedClick(failed.pilotBtn);
+    await drive(failed, 40);
+    assert.match(failed.pilotResult.textContent, /全自动中止/, '运行异常被实际触发');
+    assert.match(failed.keepBtn.textContent, keep ? /开/ : /关/, '异常后恢复原开关');
+    assertFeedback(failed, false, keep, '运行异常后颜色复位');
+    assert.equal(failed.ui.root.getAttribute('data-qfp-auto-done'), '', '异常不发送完成通知');
+  }
 
   // 第 2 轮开始前检测到当日无活可干（任务已结算 + 肥料已不够再施一次）→ 不跑后续轮，自动关防熄屏。
   const idle = build(false, {homeStart: 300});
@@ -139,6 +187,8 @@ async function drive(t, rounds = 400) {
   assert.equal(idle.posts('/watering').length, 0, '全自动全程不发起任何施肥请求');
   assert.match(idle.pilotResult.textContent, /提前收工/);
   assert.match(idle.keepBtn.textContent, /关/, '全部完成后防熄屏应自动关闭');
+  assert.equal(idle.pilotStopBtn.style.background, '', '自动运行结束后停止按钮恢复默认背景');
+  assert.equal(idle.keepBtn.style.background, '', '自动运行结束且防熄屏关闭后恢复默认背景');
 
   console.log('PASS: 全自动全程零施肥请求，停止按钮立即生效');
   console.log('PASS: 第 2 轮检测到当日无活可干时跳过后续轮，并在完成后关闭防熄屏');

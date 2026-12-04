@@ -284,7 +284,7 @@
     const n = limit > 0 ? limit : 5;
     // 服务端流水优先：它包含本机台账看不到的入账（广告、游戏、跨端奖励）。
     if (Array.isArray(state.manureItems) && state.manureItems.length) {
-      const rows = state.manureItems.slice(-n).reverse();
+      const rows = state.manureItems.slice().sort((a, b) => Number(b.at || 0) - Number(a.at || 0)).slice(0, n);
       return '服务端入账明细（最近 ' + rows.length + ' 条）：\n' +
         rows.map(it => '· ' + it.t + ' ' + it.s + ' +' + it.a).join('\n');
     }
@@ -342,8 +342,10 @@
       const amount = manureAmount(row.detail);
       if (amount === null || amount <= 0) continue;
       total += amount; counted += 1;
-      if (items.length < 40) items.push({t: gainStampOf(at), s: taskLabel(row.title) || '其他', a: amount});
+      items.push({t: gainStampOf(at), s: taskLabel(row.title) || '其他', a: amount, at: at});
     }
+    items.sort((a, b) => b.at - a.at);
+    if (items.length > 40) items.length = 40;
     // 施肥流水跨平台合并（夸克/支付宝/UC…），"施肥5次" 一行代表 5 次，用于今日施肥次数。
     let watered = 0, waterRows = 0;
     for (const row of rows) {
@@ -560,6 +562,7 @@
     keepOn = on ? 1 : 0;
     if (keepOnBtn) keepOnBtn.textContent = '防熄屏：' + (keepOn ? '开' : '关');
     try { history.replaceState(null, '', '#qfp-auto=' + autoBackMs + '&qfp-keep=' + keepOn); } catch (_) {}
+    if (pilotBtn) drawPilot();
   }
   const taskLabel = v => typeof v === 'string' ? v.trim().slice(0, 72).replace(/\s+/g, ' ') : '';
   let taskShapeSignature = '';
@@ -1765,7 +1768,7 @@
   }
   function drawEntryMode() {
     if (!entryModeBtn) return;
-    entryModeBtn.textContent = '进农场自动：' + (entryAutoEnabled ? '开' : '关') + ' · v0.1.168';
+    entryModeBtn.textContent = '进农场自动：' + (entryAutoEnabled ? '开' : '关') + ' · v0.1.169';
     if (typeof entryModeBtn.setAttribute === 'function') entryModeBtn.setAttribute('aria-pressed', String(entryAutoEnabled));
   }
   function beginEntryCountdown(delay = ENTRY_PILOT_DELAY_MS) {
@@ -1911,7 +1914,14 @@
     drawEntryMode();
     if (!pilotBtn) return;
     pilotBtn.disabled = sharedWriteBusy() || !protocolContext({...cred});
-    pilotStopBtn.disabled = !pilotBusy && !pilotPreparing && !entryPilotPending;
+    const automaticActive = pilotBusy || pilotPreparing;
+    pilotStopBtn.disabled = !automaticActive && !entryPilotPending;
+    pilotStopBtn.style.background = automaticActive ? '#c62828' : '';
+    pilotStopBtn.style.color = automaticActive ? '#fff' : '';
+    if (keepOnBtn) {
+      keepOnBtn.style.background = automaticActive && keepOn ? '#c62828' : '';
+      keepOnBtn.style.color = automaticActive && keepOn ? '#fff' : '';
+    }
     pilotBtn.textContent = pilotBusy ? '全自动进行中…' : '全自动（签到→礼包→广告→游戏→App）';
   }
   function stopPilot() {

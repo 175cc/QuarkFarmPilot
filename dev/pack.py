@@ -1,4 +1,4 @@
-﻿import importlib.util
+import importlib.util
 import struct
 from pathlib import Path
 import zipfile
@@ -12,10 +12,10 @@ if _ICON_SPEC is None or _ICON_SPEC.loader is None:
 _ICON_RESOURCES = importlib.util.module_from_spec(_ICON_SPEC)
 _ICON_SPEC.loader.exec_module(_ICON_RESOURCES)
 
-MODULE_VERSION_CODE = 204
-MODULE_VERSION_NAME = "0.2.4"
-FARM_VERSION = "0.1.168"
-WELFARE_VERSION = "0.5.63"
+MODULE_VERSION_CODE = 207
+MODULE_VERSION_NAME = "0.2.7-dev"
+FARM_VERSION = "0.1.169"
+WELFARE_VERSION = "0.5.65"
 
 NS = "http://schemas.android.com/apk/res/android"
 

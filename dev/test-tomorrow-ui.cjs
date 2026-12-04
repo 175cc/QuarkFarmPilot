@@ -146,7 +146,7 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
  });
  await check('自动模式开关保留原index4但独占一行排在全自动之前，显示当前版本',async()=>{
   const t=fixture();await flush();assert.equal(t.ui.panel.children[1].children.length,5);
-  assert.match(t.mode.textContent,/进农场自动：关.*v0\.1\.168/);assert.equal(t.mode.className,'entry-mode');
+  assert.match(t.mode.textContent,/进农场自动：关.*v0\.1\.169/);assert.equal(t.mode.className,'entry-mode');
   assert.match(t.mode.style.cssText,/order:-1/);assert.match(t.mode.style.cssText,/flex:0 0 100%/);assert.match(t.mode.style.cssText,/width:100%/);
   assert.equal(t.ui.panel.children[3].children.length,3);assert.doesNotMatch(t.ui.panel.textContent,/连续施肥/);
  });

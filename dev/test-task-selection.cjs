@@ -65,56 +65,82 @@ function welfareRuntime() {
   const source = fs.readFileSync(path.join(root, 'welfare.js'), 'utf8').replace(/^\uFEFF/, '');
   const tail = "  return 'WFP_READY';";
   assert.equal(source.split(tail).length, 2);
-  const instrumented = source.replace(tail, `  window.__selectionTest = {
+  const instrumented = source.replace(tail, `
+  const fixture = window.fixture, reply = data => ({success:true, code:'OK', data});
+  const copy = data => JSON.parse(JSON.stringify(data));
+  // Production identity()/pilotGuard() remain active, including identity(true) between stages.
+  state.identity = {...fixture.account}; state.identityAt = Date.now(); state.uid = fixture.account.uid;
+  async function taskFixture(task) {
+    const oldTrigger = trigger, oldSleep = sleep, oldQuery = signinQuery, oldSign = signinSign;
+    const calls = [], signModes = [], events = [], report = newReport('task');
+    const signinVideo = isSigninVideo(task);
+    let signed = false, video = copy(task.raw || task);
+    const data = () => ({todaySigned:signed, videoTaskId:video.id, videoTask:copy(video),
+      completeDays:signed?2:1, currentStreak:signed?2:1});
+    state.stop = false; state.accountChanged = false;
+    signinQuery = async () => { events.push('query'); return reply(data()); };
+    signinSign = async options => {
+      if (options.beforeSend) await options.beforeSend();
+      signModes.push(options.mode); events.push('sign'); assert.equal(options.mode,'VIDEO');
+      signed = true; video = {...video, state:7, progress:1, dayTimes:{progress:1,target:1}};
+      return reply({state:data(), rewards:[]});
+    };
+    trigger = async (tid, type, value, publishId, ext, extraParams, beforeSend) => {
+      if (beforeSend) await beforeSend();
+      calls.push({tid, type, value, publishId, ext, extraParams}); events.push(type);
+      if (signinVideo) {
+        assert.equal(tid,video.id); assert.equal(type,'complete'); assert.equal(value,1);
+        assert.equal(publishId,undefined); assert.equal(ext,undefined); assert.equal(extraParams,undefined);
+        video = {...video, state:2, progress:1, dayTimes:{progress:1,target:1}};
+        return reply({state:2, curTask:copy(video),
+          prizes:[{win:true,rewardItem:{mark:'coin_fixture',name:'实际金币',amount:1499}}]});
+      }
+      if (type === 'complete') return reply({state:1, curTask:{id:tid,state:1,progress:1,dayTimes:{progress:1,target:1}}});
+      return reply({state:2, curTask:{id:tid,state:2,progress:1,dayTimes:{progress:1,target:1}},
+        prizes:[{win:true,rewardType:'hipo_asset',rewardItem:{amount:666,name:'测试奖励'}}]});
+    };
+    sleep = async () => {};
+    try {
+      await identity(true);
+      await runOneVideoTask(task, report, {maxRoundsPerTask:1, gapMin:0, gapMax:0});
+      return {calls, signModes, events, report, ledger:copy(readLedger())};
+    } finally { trigger=oldTrigger; sleep=oldSleep; signinQuery=oldQuery; signinSign=oldSign; }
+  }
+  window.__selectionTest = {
     taskSelected, setTaskSelected, selectedTaskRows, taskProfile, shouldSkipIdleExternalTask,
     displayTaskModule, tasksInDisplayModule, listVideoTasks, collectVideoTasks, collectModuleStats,
-    async runTask(task) {
-      const oldTrigger = trigger, oldGuard = guard, oldSleep = sleep;
-      const calls = [];
-      trigger = async (tid, type, value, publishId, ext, extraParams) => {
-        calls.push({tid, type, value, publishId, ext, extraParams});
-        if (type === 'complete') return {success: true, code: 'OK', data: {state: 1, curTask: {id: tid, state: 1, progress: 1, dayTimes: {progress: 1, target: 1}}}};
-        return {success: true, code: 'OK', data: {state: 2, curTask: {id: tid, state: 2, progress: 1, dayTimes: {progress: 1, target: 1}}, prizes: [{win: true, rewardType: 'hipo_asset', rewardItem: {amount: 666, name: '测试奖励'}}]}};
-      };
-      guard = async (_name, _report, fn) => fn(); sleep = async () => {};
-      try { await runOneVideoTask(task, {steps: [], rewards: []}, {maxRoundsPerTask: 1, gapMin: 0, gapMax: 0}); return calls; }
-      finally { trigger = oldTrigger; guard = oldGuard; sleep = oldSleep; }
-    },
+    get unexpected() { return fixture.unexpected; }, get identityReads() { return fixture.identityReads; },
+    async runTask(task) { return (await taskFixture(task)).calls; },
+    runSigninRow: taskFixture,
     async runDailySigninOnly() {
-      const oldQuery = signinQuery, oldMark = ledgerMark, oldRunner = runOneVideoTask;
-      let videoRuns = 0;
-      signinQuery = async () => ({success: true, code: 'OK', data: {todaySigned: true,
-        videoTask: {id: 9001, event: 'quark_motivational_video', state: 0, target: 1, progress: 0}}});
-      ledgerMark = () => {}; runOneVideoTask = async () => { videoRuns++; };
-      try { await runSignin({steps: [], rewards: []}, {}); return videoRuns; }
-      finally { signinQuery = oldQuery; ledgerMark = oldMark; runOneVideoTask = oldRunner; }
-    },
-    // 「单独签到」与「签到」分类共用 runSigninCategoryTasks：
-    // 这里注入任务列表并截获 runOneVideoTask，用来验证它按任务行走。
-    async runSigninCategory(list, report, options) {
-      const oldRefresh = refreshTaskList, oldRunner = runOneVideoTask, calls = [];
-      state.taskList = list; state.taskListReady = true;
-      refreshTaskList = async () => list;
-      runOneVideoTask = async (t, _r, opts) => { calls.push({id: t.id, opts: opts || {}}); };
+      const oldQuery=signinQuery, oldTrigger=trigger, oldSign=signinSign;
+      const report=newReport('signin'); let writes=0;
+      signinQuery = async () => reply({todaySigned:true, videoTaskId:9001,
+        videoTask:{id:9001,event:'quark_motivational_video',taskType:'everyday',
+          state:0,target:1,progress:0,dayTimes:{progress:0,target:1}}});
+      trigger = signinSign = async () => { writes++; throw Error('Already-signed chain must be read-only'); };
       try {
-        await runSigninCategoryTasks(report || {steps: [], rewards: []}, options || {});
-        return calls;
-      } finally { refreshTaskList = oldRefresh; runOneVideoTask = oldRunner; }
+        await runSignin(report, await identity(true), {});
+        return {writes, report, ledger:copy(readLedger())};
+      } finally { signinQuery=oldQuery; trigger=oldTrigger; signinSign=oldSign; }
     },
-    async runTaskOf(task) { return this.runTask(task); },
-    async runSignCategory(list) {
-      const oldRefresh = refreshTaskList, oldOffer = offerSigninVideo, calls = [];
-      state.taskList = list; refreshTaskList = async () => list;
-      offerSigninVideo = (_report, task) => { calls.push(task.id); };
-      try { await runSigninCategoryTasks({steps: [], rewards: []}); return calls; }
-      finally { refreshTaskList = oldRefresh; offerSigninVideo = oldOffer; }
+    // Group main chain owns signin videos; this helper tests only remaining category routing.
+    async runSigninCategory(list, report, options) {
+      const oldRefresh=refreshTaskList, oldRunner=runOneVideoTask, calls=[];
+      state.taskList=list; state.taskListReady=true;
+      refreshTaskList=async opts=>{ assert.equal(opts.requireSignin,true); return list; };
+      runOneVideoTask=async (t,_r,opts)=>{ calls.push({id:t.id,opts:opts||{}}); };
+      try {
+        await runSigninCategoryTasks(report || newReport('signin'),options||{});
+        return calls;
+      } finally { refreshTaskList=oldRefresh; runOneVideoTask=oldRunner; }
     },
     async runCategory(mode, list) {
       const oldRefresh = refreshTaskList, oldRunner = runOneVideoTask, calls = [];
       state.taskList = list; refreshTaskList = async () => list;
       runOneVideoTask = async task => { calls.push(task.id); };
       try {
-        const report = {steps: [], rewards: []}, options = {gapMin: 0, gapMax: 0};
+        const report = newReport(mode), options = {gapMin: 0, gapMax: 0};
         if (mode === 'daily') await runDaily(report, options);
         else await runBigAward(report, options);
         return calls;
@@ -122,15 +148,23 @@ function welfareRuntime() {
     },
     routeTasks(resource) { return listVideoTasks({data: {content: resource}}, null); },
     render(list) { state.taskList = list; state.taskListReady = true; panelTaskListEl = document.createElement('div'); updateSelectedTaskCounts(); return panelTaskListEl; }
-  };\n${tail}`);
+  };
+${tail}`);
   const storage = new Map();
   const location = new URL('https://b.quark.cn/apps/qk_rewards_center/routes/home');
   const document = {hidden: false, body: null, createElement: tag => new FakeElement(tag),
     getElementById: () => null, documentElement: {appendChild() {}}, head: null};
   let timer = 0;
-  const window = {fetch: () => Promise.resolve({}), addEventListener() {}};
+  const fixture={unexpected:0,identityReads:0,account:{ut:'FAKE_UT_ONLY',kps:'FAKE_KPS_ONLY',uid:'FAKE_UID_ONLY'}};
+  const noNetwork=()=>{ fixture.unexpected++; throw Error('Network disabled in selection regression'); };
+  const window = {fixture, fetch:noNetwork, addEventListener() {}, ucapi:{invoke(name) {
+    if (name==='account.getUserInfo') { fixture.identityReads++; return {kps_wg:fixture.account.kps,uid:fixture.account.uid}; }
+    if (name==='biz.ucparams') return {ut:fixture.account.ut};
+    fixture.unexpected++; throw Error('Unconfigured offline bridge '+name);
+  }}};
   window.top = window;
-  const context = {window, document, location, URL, URLSearchParams, console,
+  const context = {window, document, location, URL, URLSearchParams, assert, fetch:noNetwork,
+    console:{log(){},warn(){},error(){}},
     localStorage: {getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key)},
     setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, clearInterval() {},
     requestAnimationFrame: fn => ++timer, cancelAnimationFrame() {},
@@ -162,7 +196,11 @@ async function welfareTests() {
   checkboxes[1].checked = false;
   checkboxes[1].dispatch('change');
   assert.equal(api.taskSelected(high), false, "checkbox change persists the user's choice");
-  assert.equal(await api.runDailySigninOnly(), 0, 'the daily check-in primitive never marks a video as watched');
+  const already=await api.runDailySigninOnly();
+  assert.equal(already.writes,0,'server already-signed skips the entire video/VIDEO write chain');
+  assert.equal(already.report.signinConfirmed,true);
+  assert.equal(already.report.snapshot.todaySigned,true);
+  assert.equal(already.ledger.signin.code,'ALREADY');
 
   const rawBigFromDaily = {id: 1797302, name: '一起攒金币兑现金', event: 'quark_motivational_video',
     taskType: 'everydayTimes', state: 0, target: 1, progress: 0, dayTimes: {target: 10, progress: 0},
@@ -191,11 +229,11 @@ async function welfareTests() {
       dayTimes: {progress: 0, target: 1}, rewardItems: [{amount: 100}]}};
   const signB = {...signA, id: 9902, name: '签到视频B', raw: {...signA.raw, id: 9902}};
   api.setTaskSelected(signA, false); api.setTaskSelected(signB, true);
-  assert.deepEqual(Array.from(await api.runSignCategory([signA, signB])), [9902],
-    'the sign category offers only a checked, pending video from the original page');
+  assert.deepEqual(Array.from(await api.runSigninCategory([signA, signB])), [],
+    'category remainder never replays signin videos, regardless of checkbox selection');
 
-  // 「单独签到」按钮与「签到」分类一键共用同一套任务行流程：
-  // 指定 taskId 时也走 runOneVideoTask，不再只挑一个待看视频。
+  // runSigninGroup owns the video chain; runSigninCategoryTasks handles checked non-video rows.
+  // A specific taskId must not cause a video to be submitted through the category remainder.
   const signTask = {id: 9101, name: '签到领金币', event: 'quark_click_event', module: '签到',
     sourceModule: '签到', state: 0, progress: 0, target: 1, dayTimes: {progress: 0, target: 1},
     raw: {id: 9101, event: 'quark_click_event', taskType: 'everyday', state: 0, progress: 0,
@@ -209,22 +247,39 @@ async function welfareTests() {
   assert.deepEqual(Array.from(one, x => x.id), [9101],
     'single check-in entry targets exactly the requested task row');
   const all = await api.runSigninCategory([signTask, signVideo], {steps: [], rewards: []}, {});
-  assert.deepEqual(Array.from(all, x => x.id), [9101, 9102],
-    'check-in category walks every pending task row, video included');
-  assert.equal(all[1].opts.openSigninVideo, false,
-    'batch does not auto-open the original sign-in video page');
+  assert.deepEqual(Array.from(all, x => x.id), [9101],
+    'category only runs other pending signin tasks; the video belongs to the main chain');
+  assert.equal(all[0].opts.requireSelected,true,'other category rows retain checkbox guards');
+  assert.equal(all[0].opts.openSigninVideo,false);
   const single = await api.runSigninCategory([signTask, signVideo], {steps: [], rewards: []},
     {taskId: 9101, openSigninVideo: true});
   assert.equal(single[0].opts.openSigninVideo, true,
-    'the sign-in button forwards openSigninVideo to the task row');
+    'legacy UI option is forwarded only to the non-video task row');
+  assert.deepEqual(Array.from(await api.runSigninCategory([signTask,signVideo],undefined,{taskId:9102})),[],
+    'single video id is excluded from category remainder too');
+  const otherSign={...signTask,id:9103,name:'签到其余任务B',raw:{...signTask.raw,id:9103}};
+  api.setTaskSelected(otherSign,false);
+  assert.deepEqual(Array.from(await api.runSigninCategory([signTask,signVideo,otherSign]),x=>x.id),[9101],
+    'unchecked non-video signin tasks stay excluded');
+  api.setTaskSelected(otherSign,true);
+  assert.deepEqual(Array.from(await api.runSigninCategory([signTask,signVideo,otherSign]),x=>x.id),[9101,9103],
+    'category still walks all checked remaining task rows');
 
-  // 签到视频仍只走原页观看，不能被当成通用任务提交观看结果。
-  const videoCalls = await api.runTask(signVideo);
-  assert.deepEqual(Array.from(videoCalls, x => x.type), [],
-    'sign-in video must not submit generic complete/award');
+  // The actual single-row runner routes isSigninVideo through the same guarded dynamic-id chain.
+  const video=await api.runSigninRow(signVideo);
+  assert.deepEqual(Array.from(video.events),['query','complete','sign']);
+  assert.deepEqual(Array.from(video.calls,x=>x.type),['complete'],'no generic award for signin videos');
+  assert.equal(video.calls[0].tid,9102); assert.equal(video.calls[0].value,1);
+  assert.equal(video.calls[0].publishId,undefined); assert.deepEqual(Array.from(video.signModes),['VIDEO']);
+  assert.equal(video.report.ok,true); assert.equal(video.report.signinConfirmed,true);
+  assert.equal(video.report.snapshot.todaySigned,true); assert.equal(video.report.taskRewards['9102'],1499);
+  assert.equal(video.ledger.signin.code,'VIDEO'); assert.equal(video.ledger.tasks['9102'].count,1);
+  assert.equal(video.report.steps.some(s=>s.code==='AWAITING_VIEW'),false);
+  assert.ok(api.identityReads>1,'forced identity checks are backed by the fake account bridge');
+  assert.equal(api.unexpected,0);
 
   if (process.argv.includes('--welfare-ui-only')) {
-    console.log('PASS: welfare checkbox persistence, displayed groups and sign selection');
+    console.log('PASS: welfare checkbox persistence, displayed groups, non-video sign selection and real single-row VIDEO chain');
     return;
   }
 
@@ -263,7 +318,8 @@ async function welfareTests() {
     const body = source.slice(at, source.indexOf('\n  }', at) + 4);
     assert.match(body, /selectedTaskRows|taskSelected/, fn + ' consults task selection');
   }
-  console.log('PASS: welfare task rows persist selection; Taobao/Dianping try complete→award at idle, while other App tasks retain skip rule');
+  assert.equal(api.unexpected,0,'all welfare fixtures stay offline');
+  console.log('PASS: welfare task rows persist selection; signin rows use VIDEO, category excludes duplicate video; Taobao/Dianping/Qianwen keep complete→award while other App tasks retain skip rule');
 }
 
 (async () => {

@@ -23,10 +23,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
-import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.function.LongSupplier;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -39,10 +39,36 @@ final class DoneTransport {
     private static final int FIFO_SIZE = 8, MAX_FIFO_CHARS = FIFO_SIZE * (24 + 1 + 8 + 1 + 16) + FIFO_SIZE - 1;
     private static final String ITEM = "[0-9a-f]{24}:[0-9]{1,8}:(?:-1|0|[1-9][0-9]{0,15})", FIFO = ITEM + "(?:," + ITEM + "){0,7}";
     private static final Pattern QUOTED_FIFO = Pattern.compile("\"" + FIFO + "\"");
-    private final ThreadPoolExecutor deliveries = new ThreadPoolExecutor(0, 1, 3L, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(2 * FIFO_SIZE), r -> {
-                Thread t = new Thread(r, "QFP-finish"); t.setDaemon(true); return t;
-            });
+    private static final long RETRY_MS = 10000L, MAX_AGE_MS = 120000L;
+    private static final int MAX_ATTEMPTS = 12;
+    private final ScheduledThreadPoolExecutor deliveries;
+    private final LongSupplier wallClock, monotonicClock;
+
+    DoneTransport() {
+        this(new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, "QFP-finish"); t.setDaemon(true); return t;
+        }), System::currentTimeMillis, SystemClock::elapsedRealtime);
+    }
+
+    // Package-private injection keeps retry/deadline tests deterministic, without changing Binder code.
+    DoneTransport(ScheduledThreadPoolExecutor worker, LongSupplier wall, LongSupplier monotonic) {
+        deliveries = worker; wallClock = wall; monotonicClock = monotonic;
+        worker.setMaximumPoolSize(1);
+        worker.setKeepAliveTime(3L, TimeUnit.SECONDS);
+        worker.allowCoreThreadTimeOut(true); // No prestart; idle workers retire after the final job.
+        worker.setRemoveOnCancelPolicy(true);
+    }
+
+    // Immutable admitted payload: never retains a View, Session, Activity or DOM callback.
+    private static final class Job {
+        final Context app;
+        final String kind, id;
+        final long elapsed, daily, expires, deadline;
+        Job(Context app, String kind, String id, long elapsed, long daily, long expires, long deadline) {
+            this.app = app; this.kind = kind; this.id = id; this.elapsed = elapsed; this.daily = daily;
+            this.expires = expires; this.deadline = deadline;
+        }
+    }
     private final FinishSlot farmFinish = new FinishSlot(Page.FARM, "farm", "eta-quark-farm-pilot");
     private final FinishSlot welfareFinish = new FinishSlot(Page.WELFARE, "welfare", "wfp-panel");
     private final Map<View, Session> sessions = Collections.synchronizedMap(new WeakHashMap<>());
@@ -138,19 +164,50 @@ final class DoneTransport {
             Context context = view.getContext();
             Context app = context == null ? null : context.getApplicationContext();
             if (app == null) return false;
-            for (int i = 0; i < items.length; i++) offer(app, items[i].substring(0, 24), elapsed[i], daily[i]);
-            debugLog("[done] receipt accepted page=" + kind + " count=" + items.length);
+            int admitted = 0;
+            for (int i = 0; i < items.length; i++) if (offer(app, items[i].substring(0, 24), elapsed[i], daily[i])) admitted++;
+            debugLog("[done] receipt valid flow=" + kind + " count=" + items.length + " admitted=" + admitted);
             return true;
         }
 
-        private synchronized void offer(Context app, String id, long elapsed, long daily) {
-            Long next = history.get(id);
-            if ((next != null && next > SystemClock.elapsedRealtime()) || pending.size() >= FIFO_SIZE || !pending.add(id)) return;
-            try { deliveries.execute(() -> deliver(app, id, elapsed, daily)); }
-            catch (RejectedExecutionException | SecurityException ignored) { pending.remove(id); }
+        private synchronized boolean offer(Context app, String id, long elapsed, long daily) {
+            if (history.containsKey(id) || pending.contains(id) || pending.size() >= FIFO_SIZE) return false;
+            long now = wallClock.getAsLong(), mono = monotonicClock.getAsLong();
+            long completed = Long.parseLong(id.substring(0, 12), 16) + elapsed;
+            long expires = completed + MAX_AGE_MS;
+            // Match the provider's completion window, never extend it by the receipt-read time.
+            if (now >= expires) { debugLog("[done] expired flow=" + kind); return false; }
+            long remaining = Math.min(MAX_AGE_MS, expires - now);
+            Job job = new Job(app, kind, id, elapsed, daily, expires, mono + remaining);
+            pending.add(id); // At most 8/flow, hence 16 total queued/running/delayed jobs.
+            if (!schedule(job, 1, 0)) { pending.remove(id); return false; }
+            debugLog("[done] enqueued flow=" + kind);
+            return true;
         }
 
-        private void deliver(Context app, String id, long elapsed, long daily) {
+        private boolean schedule(Job job, int attempt, long delay) {
+            try { deliveries.schedule(() -> deliver(job, attempt), delay, TimeUnit.MILLISECONDS); return true; }
+            catch (RejectedExecutionException | SecurityException ignored) { return false; }
+        }
+
+        private boolean expired(Job job) {
+            return wallClock.getAsLong() >= job.expires || monotonicClock.getAsLong() >= job.deadline;
+        }
+
+        private void remember(String id, boolean acknowledged) {
+            history.put(id, acknowledged ? Long.MAX_VALUE : 0L);
+            if (history.size() > 128) history.remove(history.keySet().iterator().next());
+            pending.remove(id);
+        }
+
+        private void deliver(Job job, int attempt) {
+            synchronized (this) {
+                if (!pending.contains(job.id)) return;
+                if (expired(job)) { remember(job.id, false); debugLog("[done] expired flow=" + kind); return; }
+            }
+            Context app = job.app; String id = job.id;
+            long elapsed = job.elapsed, daily = job.daily;
+            debugLog("[done] attempt flow=" + kind + " n=" + attempt);
             boolean ok = false;
             String outcome = "exception";
             try {
@@ -179,13 +236,20 @@ final class DoneTransport {
             } catch (ReflectiveOperationException | RemoteException | RuntimeException | LinkageError failure) {
                 outcome = failure.getClass().getSimpleName();
                 debugLog("[done] delivery error=" + outcome);
-                // No ACK: retry only on a later eligible heartbeat, never on the UI thread.
+                // Non-ACK business replies and transport failures both retry, without a DOM heartbeat.
             } finally {
                 debugLog("[done] delivery flow=" + kind + " ack=" + ok + " code=" + outcome);
                 synchronized (this) {
-                    history.put(id, ok ? Long.MAX_VALUE : SystemClock.elapsedRealtime() + 10000L);
-                    if (history.size() > 128) history.remove(history.keySet().iterator().next());
-                    pending.remove(id);
+                    if (ok || expired(job) || attempt >= MAX_ATTEMPTS) {
+                        remember(id, ok);
+                        if (!ok) debugLog("[done] expired flow=" + kind + " attempts=" + attempt);
+                    } else {
+                        long remaining = Math.min(job.expires - wallClock.getAsLong(), job.deadline - monotonicClock.getAsLong());
+                        // One continuation/job; no sleep and no overlapping send, even across repeated reads.
+                        if (schedule(job, attempt + 1, Math.min(RETRY_MS, Math.max(0L, remaining))))
+                            debugLog("[done] retry flow=" + kind + " n=" + (attempt + 1));
+                        else remember(id, false);
+                    }
                 }
             }
         }
@@ -304,8 +368,7 @@ final class DoneTransport {
                 if (live == null) return;
                 try {
                     if (current(live) && foreground(live)) {
-                        boolean accepted = finish.accept(live, value);
-                        if (accepted) debugLog("[done] receipt accepted page=" + page.name().toLowerCase(java.util.Locale.ROOT));
+                        finish.accept(live, value);
                     }
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
                     debugLog("[done] receipt read failed=" + failure.getClass().getSimpleName());

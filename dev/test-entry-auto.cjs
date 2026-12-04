@@ -176,8 +176,15 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
  await check('启动后等待原生凭证时停止：不得在回包后继续提交',async()=>{
   const gate=deferred(),t=fixture({native:gate.promise});await flush();await t.page.advance(8000);
   assert.equal(t.api.preparing,true);assert.equal(t.ui.panel.children[1].children[1].disabled,false);
+  const stop=t.ui.panel.children[1].children[1],keep=t.ui.panel.children[1].children[2];
+  assert.equal(stop.style.background,'#c62828','准备阶段停止按钮红底');assert.equal(stop.style.color,'#fff');
+  assert.equal(keep.style.background,'','准备阶段防熄屏未开启，不标红');
+  trustedClick(keep);assert.equal(keep.style.background,'#c62828','准备中开启防熄屏即时红底');assert.equal(keep.style.color,'#fff');
+  trustedClick(keep);assert.equal(keep.style.background,'','准备中关闭即时复位');assert.equal(keep.style.color,'');
   t.api.stopPilot();gate.resolve({kps_wg:'FAKE_A',uId:'A'});await flush(16);
   assert.equal(t.api.preparing,false);assert.equal(t.api.busy,false);assert.equal(t.posts.length,0);
+  assert.equal(stop.style.background,'','准备取消后停止按钮复位');assert.equal(stop.style.color,'');
+  assert.equal(keep.style.background,'');assert.equal(keep.style.color,'');
   assert.match(t.ui.panel.children[2].textContent,/启动已取消/);
  });
  await check('自动执行后仍不施肥，正常结束真正reload一次',async()=>{
@@ -193,9 +200,14 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
   assert.equal(fresh.page.location.hash.includes('qfp-entry-reload'),false);
  });
  await check('恢复前一版本完成摘要：同样不重复自动启动',async()=>{
-  const session=new Map([[FINISH,JSON.stringify({owner:'uid:fixture-user',at:START,result:'LEGACY_DONE_MARKER',open:false,keep:false})]]);
-  const t=fixture({session});await flush(16);await t.page.advance(10000);
-  assert.equal(t.pilotCalls,0);assert.match(t.ui.panel.children[2].textContent,/LEGACY_DONE_MARKER/);
+  for(const keep of [false,true]){
+   const session=new Map([[FINISH,JSON.stringify({owner:'uid:fixture-user',at:START,result:'LEGACY_DONE_MARKER',open:false,keep})]]);
+   const t=fixture({session});await flush(16);await t.page.advance(10000);
+   assert.equal(t.pilotCalls,0);assert.match(t.ui.panel.children[2].textContent,/LEGACY_DONE_MARKER/);
+   const stop=t.ui.panel.children[1].children[1],button=t.ui.panel.children[1].children[2];
+   assert.match(button.textContent,keep?/开/:/关/,'完成刷新恢复原防熄屏状态');
+   for(const b of [stop,button]){assert.equal(b.style.background,'','恢复已完成状态不残留红色');assert.equal(b.style.color,'');}
+  }
  });
  await check('sessionStorage不可写时：URL hash兜底阻止自动刷新循环',async()=>{
   const t=fixture({noSession:true});await flush();await t.page.advance(260000);assert.equal(t.reloads,1);
@@ -230,6 +242,9 @@ async function check(name,fn){let timer;try{await Promise.race([fn(),new Promise
   const t=fixture({signed:false,route(c,u){if(c.path==='/home')return reply(u,{success:false,code:'READ_ERROR'});}});
   await flush();await t.page.advance(16000);assert.equal(t.pilotCalls,1);assert.equal(t.posts.length,0);
   assert.match(t.ui.panel.children[2].textContent,/首页回查未成功/);assert.equal(t.api.preparing,false);
+  for(const button of [t.ui.panel.children[1].children[1],t.ui.panel.children[1].children[2]]){
+   assert.equal(button.style.background,'','准备失败后颜色复位');assert.equal(button.style.color,'');
+  }
  });
  await check('8秒开始后等待首页回查时停止：旧回包不能继续启动',async()=>{
   const gate=deferred();const t=fixture({signed:false,route(c,u){if(c.path==='/home')return reply(u,gate.promise);}});
