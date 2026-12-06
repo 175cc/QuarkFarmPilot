@@ -6,6 +6,11 @@ import android.content.ContentProviderClient;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.os.Build;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -211,27 +216,28 @@ final class DoneTransport {
             boolean ok = false;
             String outcome = "exception";
             try {
-                Bundle data = new Bundle(); data.putString("runId", id); data.putLong("elapsedMs", elapsed); data.putLong("dailyTotal", daily);
-                ContentResolver resolver = app.getContentResolver();
-                Uri dest = Uri.parse("content://io.eta.quarkfarm.autodone");
-                Bundle reply;
-                try {
-                    reply = resolver.call(dest, "finish", kind, data);
-                } catch (SecurityException inaccessible) {
-                    debugLog("[done] provider call security=" + String.valueOf(inaccessible.getMessage()));
-                    reply = null;
-                } catch (IllegalArgumentException ambiguous) {
-                    if (!providerUnavailable(resolver, dest)) throw ambiguous;
-                    debugLog("[done] provider unavailable; try relay");
-                    reply = null;
-                }
-                // A non-null business reply is final for this attempt, including permission denial / pending.
-                if (reply != null) {
-                    outcome = reply.getString("code", "unknown");
-                    ok = acknowledged(reply);
-                } else {
-                    outcome = "relay";
-                    ok = finishViaRelay(app, kind, id, elapsed, daily);
+                // Prefer host-owned notifications; only retain the audited module path if the host
+                // explicitly cannot post (for example permission/channel disabled).
+                outcome = "host_notify";
+                ok = postHostNotification(app, kind, id, elapsed, daily);
+                if (!ok) {
+                    Bundle data = new Bundle(); data.putString("runId", id); data.putLong("elapsedMs", elapsed); data.putLong("dailyTotal", daily);
+                    ContentResolver resolver = app.getContentResolver();
+                    Uri dest = Uri.parse("content://io.eta.quarkfarm.autodone");
+                    Bundle reply;
+                    try { reply = resolver.call(dest, "finish", kind, data); }
+                    catch (SecurityException inaccessible) { reply = null; }
+                    catch (IllegalArgumentException ambiguous) {
+                        if (!providerUnavailable(resolver, dest)) throw ambiguous;
+                        reply = null;
+                    }
+                    if (reply != null) {
+                        outcome = reply.getString("code", "unknown");
+                        ok = acknowledged(reply);
+                    } else {
+                        outcome = "relay";
+                        ok = finishViaRelay(app, kind, id, elapsed, daily);
+                    }
                 }
             } catch (ReflectiveOperationException | RemoteException | RuntimeException | LinkageError failure) {
                 outcome = failure.getClass().getSimpleName();
@@ -252,6 +258,66 @@ final class DoneTransport {
                     }
                 }
             }
+        }
+    }
+
+    /** Last-resort host-owned notification; uses only the hooked app's identity and permissions. */
+    private static boolean postHostNotification(Context host, String kind, String id, long elapsed, long daily) {
+        final String channelId = "qfp_host_completion_v1";
+        final String tag = "qfp.host.done." + id;
+        try {
+            if (Build.VERSION.SDK_INT >= 33 && host.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                debugLog("[done] host notification permission denied");
+                return false;
+            }
+            NotificationManager nm = (NotificationManager) host.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null || !nm.areNotificationsEnabled()) {
+                debugLog("[done] host notifications disabled");
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel channel = nm.getNotificationChannel(channelId);
+                if (channel == null) {
+                    nm.createNotificationChannel(new NotificationChannel(channelId, "自动任务完成提醒",
+                            NotificationManager.IMPORTANCE_DEFAULT));
+                    channel = nm.getNotificationChannel(channelId);
+                }
+                if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                    debugLog("[done] host completion channel disabled");
+                    return false;
+                }
+            }
+            long seconds = elapsed / 1000L;
+            String duration = String.format(java.util.Locale.US, "耗时：%02d:%02d:%02d",
+                    seconds / 3600L, seconds / 60L % 60L, seconds % 60L);
+            String title = "welfare".equals(kind) ? "福利中心任务已完成" : "芭芭农场任务已完成";
+            String unit = "welfare".equals(kind) ? "金币" : "肥料";
+            if (daily >= 0) duration += "，今日获得：" + daily + unit;
+            Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(host, channelId) : new Notification.Builder(host);
+            Notification notification = builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(title).setContentText(duration).setAutoCancel(true)
+                    .setWhen(System.currentTimeMillis()).build();
+            int notificationId = "welfare".equals(kind) ? 27102 : 27101;
+            nm.notify(tag, notificationId, notification);
+            if (Build.VERSION.SDK_INT >= 23) {
+                for (android.service.notification.StatusBarNotification active : nm.getActiveNotifications())
+                    if (tag.equals(active.getTag()) && active.getId() == notificationId) {
+                        debugLog("[done] host notification posted package=" + host.getPackageName());
+                        return true;
+                    }
+                debugLog("[done] host notification not active after notify");
+                return false;
+            }
+            debugLog("[done] host notification notify accepted package=" + host.getPackageName());
+            return true;
+        } catch (SecurityException denied) {
+            debugLog("[done] host notification security=" + denied.getClass().getSimpleName());
+            return false;
+        } catch (RuntimeException | LinkageError failure) {
+            debugLog("[done] host notification error=" + failure.getClass().getSimpleName());
+            return false;
         }
     }
 

@@ -95,7 +95,8 @@ const instrumented = source.replace(marker, `
     }
   }
   window.testPanel = {mountPanel, state, refreshTaskList, refreshSigninOnReturn, receiptFixture, wait:() => lastClick,
-    setHome:fn=>{home=fn;}, setBigAward:fn=>{runBigAward=fn;}, run:mode=>run(mode)};
+    setHome:fn=>{home=fn;}, setBigAward:fn=>{runBigAward=fn;}, run:mode=>run(mode),
+    claim:tomorrowCoinClaim, setTomorrowClaim:fn=>{tomorrowCoinClaim=fn;}};
 ${marker}`);
 
 class Element {
@@ -143,6 +144,7 @@ function setup(storage = new Map(), options = {}) {
   window.ucapi = {invoke(name) {
     if (name === 'account.getUserInfo') { fixture.identityReads++; return {kps_wg:fixture.account.kps,uid:fixture.account.uid}; }
     if (name === 'biz.ucparams') return {ut:fixture.account.ut};
+    if (name === 'spam.sign') { fixture.signCalls=(fixture.signCalls||0)+1; return {output_text:'FAKE_SIGN'}; }
     fixture.unexpected++; throw Error('Unconfigured offline bridge ' + name);
   }};
   if (options.bridge !== 'missing') window.QfpDone = {autoDone() { fixture.bridgePings++; if (options.bridge === 'throw') throw Error('bridge fixture'); }};
@@ -440,5 +442,80 @@ function setup(storage = new Map(), options = {}) {
     assert.equal(x.fixture.unexpected,0);
   }
   console.log('PASS receipts: no selection = zero requests; empty/zero/missing reply = one attempt across three visits; no invented progress, global stop preserved');
+  {
+    const date = new Date(Date.now() + 28800000).toISOString().slice(0, 10);
+    const x = setup();
+    const body = JSON.stringify({bizDate: date});
+    let captured = null;
+    x.window.fetch = async (url, init) => {
+      captured = {url, init};
+      return {ok:true, status:200, url, json:async () => ({success:true, code:'OK', data:{
+        bizDate:date, claimState:'CLAIMED', todayCoins:5000}})};
+    };
+    const result = await x.api.claim(date);
+    assert.equal(result.data.claimState, 'CLAIMED');
+    const u = new URL(captured.url);
+    assert.equal(u.pathname, '/quark/welfare/v5/tomorrowCoin/claim');
+    assert.equal(captured.init.method, 'POST');
+    assert.equal(captured.init.body, body);
+    assert.equal(u.searchParams.get('sign'), 'FAKE_SIGN');
+    assert.equal(u.searchParams.get('appId'), 'play_f75a0b9b054a40219e882cc16681c3a6');
+    assert.equal(u.searchParams.get('ut'), 'FAKE_UT_ONLY');
+    assert.equal(u.searchParams.get('kps'), 'FAKE_KPS_ONLY');
+    assert.match(u.searchParams.get('timestamp'), /^\d{13}$/);
+    assert.match(u.searchParams.get('requestId'), /^[0-9a-f-]{36}$/);
+    assert.equal(captured.init.headers['x-bx-sign-template'], 'biz1');
+    assert.equal(captured.init.headers['x-bx-body-md5'], x.window.__welfare.md5(body));
+    assert.equal(x.fixture.signCalls, 1);
+    await assert.rejects(() => x.api.claim('2000-01-01'), /领取日期已失效/);
+    assert.equal(x.fixture.signCalls, 1, 'stale bizDate never signs or posts');
+    assert.equal(x.fixture.unexpected, 0);
+  }
+  console.log('PASS tomorrowCoin: real request uses bundle template ut,kps,appId,timestamp,requestId,bizDate; body\/md5\/sign match');
+
+  {
+    const date = new Date(Date.now() + 28800000).toISOString().slice(0, 10);
+    const x = setup();
+    let claimState = 'CLAIMABLE', claimCalls = 0;
+    x.api.setHome(async () => ({success:true, code:'OK', data:{coinBalance:43210,
+      tomorrowCoin:{bizDate:date, claimState:claimState, todayCoins:5000, tomorrowCoins:6000, taskBonusCoins:88}}}));
+    x.api.setTomorrowClaim(async bizDate => {
+      claimCalls++; assert.equal(bizDate, date); claimState = 'CLAIMED';
+      return {success:true, code:'OK', data:{bizDate:bizDate, claimState:'CLAIMED', todayCoins:5000}};
+    });
+    await x.click('刷新数据');
+    assert.ok(x.byClass('wfp-status')[0].textContent.includes('回流宝箱：可领 +5000'));
+    const btn = x.button('领宝箱'); assert.ok(btn); assert.equal(btn.disabled, false);
+    await x.click('领宝箱');
+    assert.equal(claimCalls, 1);
+    assert.equal(x.api.state.tomorrowCoin.claimState, 'CLAIMED');
+    assert.ok(x.byClass('wfp-status')[0].textContent.includes('回流宝箱：今日已领 +5000'));
+    const done = x.button('宝箱已领'); assert.ok(done); assert.equal(done.disabled, true);
+    assert.equal(JSON.stringify(x.api.state.report.rewards), JSON.stringify([{mark:'tomorrow_coin', name:'回流宝箱', amount:5000}]));
+    const before = claimCalls;
+    await x.api.run('tomorrow');
+    assert.equal(claimCalls, before, 'CLAIMED home state skips the write');
+    assert.equal(x.fixture.unexpected, 0);
+  }
+  console.log('PASS tomorrowCoin UI: claimable → claimed once; panel\/button\/reward updated; claimed state never repeats');
+
+  {
+    const date = new Date(Date.now() + 28800000).toISOString().slice(0, 10);
+    const x = setup(); x.fixture.signed = true; x.fixture.video.state = 2;
+    let claimState = 'CLAIMABLE', claimCalls = 0;
+    x.api.setHome(async () => ({success:true, code:'OK', data:{coinBalance:43210,
+      tomorrowCoin:{bizDate:date, claimState:claimState, todayCoins:5000, tomorrowCoins:6000, taskBonusCoins:88}}}));
+    x.api.setTomorrowClaim(async bizDate => {
+      claimCalls++; claimState = 'CLAIMED';
+      return {success:true, code:'OK', data:{bizDate:bizDate, claimState:'CLAIMED', todayCoins:5000}};
+    });
+    await x.click('全自动（最多 3 轮）');
+    assert.equal(claimCalls, 1, 'full claims the treasure once');
+    assert.match(x.panel.getAttribute('data-qfp-auto-done'), /^[0-9a-f]{24}:/, 'claim success still allows completion receipt');
+    assert.equal(x.fixture.bridgePings, 1);
+    assert.ok(x.api.state.logs.some(line => line.includes('3/7 回流宝箱')));
+    assert.equal(x.fixture.unexpected, 0);
+  }
+  console.log('PASS tomorrowCoin full: 3/7 auto-claim once and completion receipt remains gated by the existing rules');
   console.log('WELFARE_PANEL_OK');
 })().catch(e=>{console.error(e);process.exitCode=1;});

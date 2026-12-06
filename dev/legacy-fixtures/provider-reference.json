@@ -1,0 +1,11 @@
+{
+  "length": 27690,
+  "invariants": [
+    "private static boolean hostOrSelf(Context c, int uid)",
+    "private static final class CompletionEndpoint extends Binder",
+    "public static final class CompletionRelay extends BroadcastReceiver",
+    "private static final class Journal {",
+    "static boolean inWindow(long start, long elapsed, long now)"
+  ],
+  "note": "Audited 0.1.x provider metadata only; source was deleted with pre-2.0 cleanup."
+}

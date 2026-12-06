@@ -39,7 +39,7 @@
     return 'WFP_REUSED';
   }
 
-  const VERSION = '0.5.65';
+  const VERSION = '0.5.66';
   const CORAL_HOST = 'https://coral2.quark.cn';
   const BAXIA_HOST = 'https://coral3.quark.cn';
   const API = '/quark/welfare/v5';
@@ -240,6 +240,7 @@
   const signinSourceIds = new Set();
   const state = {
     todaySigned: null, signDays: null, signinTaskId: null,
+    tomorrowCoin: null, tomorrowCoinChecked: false,
     running: false,
     stop: false,
     logs: [],
@@ -406,6 +407,50 @@
   function today() {
     const d = new Date();
     return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  }
+  // 福利中心 bundle 的 w()：领取日期按 UTC+8 计算，格式 YYYY-MM-DD。
+  function tomorrowCoinBizDate(ts) {
+    const n = Number.isFinite(Number(ts)) ? Number(ts) : Date.now();
+    return new Date(n + 28800000).toISOString().slice(0, 10);
+  }
+  function tomorrowCoinClaimStates() { return ['LOGIN_REQUIRED', 'CLAIMABLE', 'PROCESSING', 'CLAIMED']; }
+  function positiveCoins(value) {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  }
+  // home.data.tomorrowCoin 与 chunk 385 的 normalizeTomorrowCoin 同口径。
+  function parseTomorrowCoin(result) {
+    const data = ok(result) && result.data && typeof result.data === 'object'
+      ? result.data.tomorrowCoin : null;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    if (typeof data.bizDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.bizDate) ||
+        tomorrowCoinClaimStates().indexOf(data.claimState) < 0 || !positiveCoins(data.todayCoins)) return null;
+    const tomorrow = data.tomorrowCoins === null || data.tomorrowCoins === undefined
+      ? null : data.tomorrowCoins;
+    if (tomorrow !== null && !positiveCoins(tomorrow)) return null;
+    return {
+      bizDate: data.bizDate,
+      claimState: data.claimState,
+      todayCoins: data.todayCoins,
+      tomorrowCoins: tomorrow,
+      taskBonusCoins: positiveCoins(data.taskBonusCoins) ? data.taskBonusCoins : null
+    };
+  }
+  // chunk 385 的 normalizeTomorrowCoinClaim：只接受本次 bizDate 且 PROCESSING / CLAIMED。
+  function parseTomorrowCoinClaim(result, bizDate) {
+    if (!ok(result) || !result.data || typeof result.data !== 'object') return null;
+    const data = result.data;
+    if (data.bizDate !== bizDate || ['PROCESSING', 'CLAIMED'].indexOf(data.claimState) < 0 ||
+        !positiveCoins(data.todayCoins)) return null;
+    return {bizDate: data.bizDate, claimState: data.claimState, todayCoins: data.todayCoins};
+  }
+  function tomorrowCoinLabel(value) {
+    const t = value || state.tomorrowCoin;
+    if (!t) return '—';
+    if (t.claimState === 'CLAIMED') return '今日已领' + (t.todayCoins ? ' +' + t.todayCoins : '');
+    if (t.claimState === 'CLAIMABLE') return '可领 +' + t.todayCoins;
+    if (t.claimState === 'PROCESSING') return '发放中 +' + t.todayCoins;
+    if (t.claimState === 'LOGIN_REQUIRED') return '需登录';
+    return t.claimState || '—';
   }
   function utf8Bytes(text) {
     if (typeof TextEncoder === 'function') return Array.from(new TextEncoder().encode(text));
@@ -676,6 +721,23 @@
       template: () => 'ut,kps,appId,timestamp,requestId,mode',
       signValues: (id, p) => ({ut: id.ut, kps: id.kps, appId: p.appId,
         timestamp: p.timestamp, requestId: p.requestId, mode: p.mode})
+    });
+  }
+  // POST /v5/tomorrowCoin/claim
+  // bundle chunk 385 原文：签名模板 ut,kps,appId,timestamp,requestId,bizDate；
+  // query 传 appId/ut/kps/timestamp/requestId/sign，body 只传 {"bizDate":"..."}；
+  // 服务端成功响应 data={bizDate,claimState:"CLAIMED",todayCoins}。
+  function tomorrowCoinClaim(bizDate) {
+    if (bizDate !== tomorrowCoinBizDate())
+      return Promise.reject(new ProtocolError('BIZ_DATE_STALE', '领取日期已失效，请刷新后重试'));
+    const body = JSON.stringify({bizDate: bizDate});
+    return callApi({
+      host: BAXIA_HOST, path: API + '/tomorrowCoin/claim', method: 'POST', body: body,
+      params: id => ({appId: CFG.appId, ut: id.ut, kps: id.kps,
+        timestamp: Date.now(), requestId: uuid()}),
+      template: () => 'ut,kps,appId,timestamp,requestId,bizDate',
+      signValues: (id, p) => ({ut: id.ut, kps: id.kps, appId: p.appId,
+        timestamp: p.timestamp, requestId: p.requestId, bizDate: bizDate})
     });
   }
   // POST /v5/trigger（通用任务上报）
@@ -1001,8 +1063,12 @@
       cashBalance: homeData && homeData.data ? homeData.data.cashBalance : null,
       minConvertCoin: homeData && homeData.data ? homeData.data.minConvertCoin : null,
       todaySigned: null, signDays: null,
+      tomorrowCoin: null,
       videoTasks: null
     };
+    state.tomorrowCoin = parseTomorrowCoin(homeData);
+    state.tomorrowCoinChecked = true;
+    report.snapshot.tomorrowCoin = state.tomorrowCoin;
     state.taskList = listVideoTasks(resourceData, ok(signinData) ? signinData : null);
     applySigninState(signinData, report);
     state.taskListReady = ok(resourceData) || state.taskList.length > 0;
@@ -1010,8 +1076,55 @@
     dumpTasksDigest(resourceData);
     log('快照：金币 ' + report.snapshot.coinBalance +
       ' · 签到 ' + signinStatusLabel(report.snapshot.todaySigned) +
+      ' · 回流宝箱 ' + tomorrowCoinLabel(report.snapshot.tomorrowCoin) +
       ' · 待做任务 ' + (report.snapshot.videoTasks === null ? '-' : report.snapshot.videoTasks) + ' 条');
     return report.snapshot;
+  }
+
+  // 回流宝箱：服务端只允许领取当天 bizDate 一次；已领 / 发放中 / 需登录都不重复提交。
+  async function runTomorrowCoin(report, options = {}) {
+    if (state.stop) return;
+    let tc = state.tomorrowCoin;
+    if (!tc && !state.tomorrowCoinChecked) {
+      const h = await guard('tomorrow-coin:home', report, () => home());
+      tc = parseTomorrowCoin(h);
+      state.tomorrowCoin = tc;
+      state.tomorrowCoinChecked = true;
+      if (report.snapshot) report.snapshot.tomorrowCoin = tc;
+    }
+    if (!tc) {
+      log('回流宝箱：服务端未下发，跳过');
+      return record(report, 'tomorrow-coin', {ok: true, code: 'NONE'}, '未下发回流宝箱');
+    }
+    if (tc.claimState === 'CLAIMED') {
+      log('回流宝箱：今日已领取 +' + tc.todayCoins + '，跳过');
+      return record(report, 'tomorrow-coin', {ok: true, code: 'ALREADY'});
+    }
+    if (tc.claimState !== 'CLAIMABLE') {
+      log('回流宝箱：当前状态 ' + tc.claimState + '，本轮不提交');
+      return record(report, 'tomorrow-coin', {ok: true, code: tc.claimState || 'SKIP'});
+    }
+    if (tc.bizDate !== tomorrowCoinBizDate()) {
+      warn('回流宝箱日期已失效（' + tc.bizDate + ' ≠ ' + tomorrowCoinBizDate() + '），不提交');
+      return record(report, 'tomorrow-coin', {ok: false, code: 'BIZ_DATE_STALE'}, '领取日期已失效');
+    }
+    log('领取回流宝箱：' + tc.bizDate + ' +' + tc.todayCoins + ' 金币');
+    const result = await guard('tomorrow-coin:claim', report, () => tomorrowCoinClaim(tc.bizDate));
+    if (!result || !ok(result)) return;
+    const claimed = parseTomorrowCoinClaim(result, tc.bizDate);
+    if (!claimed) {
+      return record(report, 'tomorrow-coin', {ok: false, code: 'INVALID_RESPONSE'}, '宝箱领取响应格式错误');
+    }
+    state.tomorrowCoin = Object.assign({}, tc, claimed,
+      {tomorrowCoins: tc.tomorrowCoins, taskBonusCoins: tc.taskBonusCoins});
+    if (report.snapshot) report.snapshot.tomorrowCoin = state.tomorrowCoin;
+    if (claimed.claimState === 'PROCESSING') {
+      log('回流宝箱发放中：+' + claimed.todayCoins + ' 金币，稍后刷新确认');
+      return record(report, 'tomorrow-coin', {ok: true, code: 'PROCESSING'});
+    }
+    report.rewards.push({mark: 'tomorrow_coin', name: '回流宝箱', amount: claimed.todayCoins});
+    log('回流宝箱到账：+' + claimed.todayCoins + ' 金币');
+    return record(report, 'tomorrow-coin', {ok: true, code: claimed.claimState});
   }
 
   // query 的状态在 data，VIDEO 登记的状态在 data.state；外层 OK 本身不是签到凭据。
@@ -1727,6 +1840,8 @@
   }
   // 提前收工判断与执行批次共用选择状态及 UI 分类；延后跳转的外部 App 任务不阻止收工。
   async function pilotNothingLeft() {
+    const tc = state.tomorrowCoin;
+    if (tc && tc.claimState === 'CLAIMABLE' && tc.bizDate === tomorrowCoinBizDate()) return false;
     const mods = ['签到', '大奖任务', '小游戏任务', '搜索领红包', DAILY_MODULE];
     const list = selectedTaskRows(state.taskList || []).filter(t =>
       mods.indexOf(displayTaskModule(t)) >= 0 && !!taskProfile(t) &&
@@ -1762,27 +1877,32 @@
           }
         }
         doneRounds = round;
-        log('第 ' + round + ' 轮｜1–2/6 签到分类（日签及已勾选的签到任务）');
+        log('第 ' + round + ' 轮｜1–2/7 签到分类（日签及已勾选的签到任务）');
         await runSigninGroup(report, id, {}, () => pilotGuard(dayKey, idSnap));
         pilotGuard(dayKey, idSnap);
         if (state.stop) break;
 
-        log('第 ' + round + ' 轮｜3/6 大奖任务');
+        log('第 ' + round + ' 轮｜3/7 回流宝箱');
+        await runTomorrowCoin(report, {});
+        pilotGuard(dayKey, idSnap);
+        if (state.stop) break;
+
+        log('第 ' + round + ' 轮｜4/7 大奖任务');
         await runBigAward(report, {gapMin: gapMin, gapMax: gapMax});
         pilotGuard(dayKey, idSnap);
         if (state.stop) break;
 
-        log('第 ' + round + ' 轮｜4/6 小游戏');
+        log('第 ' + round + ' 轮｜5/7 小游戏');
         await runGames(report, {gapMin: gapMin, gapMax: gapMax});
         pilotGuard(dayKey, idSnap);
         if (state.stop) break;
 
-        log('第 ' + round + ' 轮｜5/6 搜索');
+        log('第 ' + round + ' 轮｜6/7 搜索');
         await runSearch(report, {gapMin: gapMin, gapMax: gapMax});
         pilotGuard(dayKey, idSnap);
         if (state.stop) break;
 
-        log('第 ' + round + ' 轮｜6/6 日常任务');
+        log('第 ' + round + ' 轮｜7/7 日常任务');
         await runDaily(report, {gapMin: gapMin, gapMax: gapMax, skipJumpZero: true});
         pilotGuard(dayKey, idSnap);
         if (state.stop) break;
@@ -1814,6 +1934,7 @@
     }
     state.running = true;
     state.stop = false;
+    state.tomorrowCoinChecked = false;
     const report = newReport(mode);
     state.report = report;
     const completionRun = mode === 'full' ? welfareCompletion.begin() : null;
@@ -1835,6 +1956,9 @@
       }
       if (mode === 'readonly') {
         await runReadOnly(report);
+      } else if (mode === 'tomorrow') {
+        await runReadOnly(report);
+        if (!state.stop) await runTomorrowCoin(report, options);
       } else if (mode === 'task' || mode === 'taskLoop') {
         // 单条任务：task 只提交一次；taskLoop 按剩余次数连续提交（5–9 秒间隔）
         // 先拉最新 resource，用服务端真实进度算剩余；中断后重发从正确位置继续
@@ -1964,7 +2088,7 @@
   // ---------------- 页面控制面板（纯 DOM，不依赖无障碍） ----------------
   const PANEL_ID = 'wfp-panel';
   let panelLogEl = null, panelStatusEl = null, panelModulesEl = null;
-  let panelTaskListEl = null, panelBtns = [], panelTaskBtns = [];
+  let panelTaskListEl = null, panelBtns = [], panelTaskBtns = [], panelTomorrowBtn = null;
   function ensurePanelMounted() {
     if (!document.body) return false;
     const current = document.getElementById(PANEL_ID);
@@ -2096,6 +2220,7 @@
     const lines = [];
     lines.push('金币：' + (s && s.coinBalance != null ? s.coinBalance : '—'));
     lines.push('签到：' + signinStatusLabel(s && s.todaySigned));
+    lines.push('回流宝箱：' + tomorrowCoinLabel(state.tomorrowCoin));
     const p = state.taskProgress;
     lines.push('任务进度：' + (p ? p.done + '/' + p.total : '—'));
     lines.push('待做任务：' + (p ? (p.total - p.done) + ' 条' : '—'));
@@ -2112,6 +2237,7 @@
       ' · ucapi ' + (window.ucapi ? '可用' : '不可用') + '（仅内存，不显示原值）');
     panelStatusEl.textContent = lines.join('\n');
     panelRefreshSigninBtn();
+    panelRefreshTomorrowBtn();
     if (panelScrollSync) panelScrollSync();
   }
   // 「单独签到」按钮状态：运行中禁用；检测到今日已签到也禁用（显示为不可选中）。
@@ -2128,6 +2254,23 @@
       b.title = done ? '服务端确认今日已签到' : '';
     });
   }
+  function panelTomorrowDisabled() {
+    const t = state.tomorrowCoin;
+    return state.running || !t || t.claimState !== 'CLAIMABLE' ||
+      t.bizDate !== tomorrowCoinBizDate();
+  }
+  function panelRefreshTomorrowBtn() {
+    if (!panelTomorrowBtn) return;
+    const t = state.tomorrowCoin;
+    const done = !!t && t.claimState === 'CLAIMED';
+    panelTomorrowBtn.disabled = panelTomorrowDisabled();
+    panelTomorrowBtn.textContent = done ? '宝箱已领' : '领宝箱';
+    panelTomorrowBtn.classList.toggle('wfp-btn-done', done);
+    panelTomorrowBtn.title = !t ? '未取得回流宝箱状态' :
+      t.claimState === 'CLAIMABLE' ? '领取 ' + t.bizDate + ' 回流宝箱 +' + t.todayCoins :
+      t.claimState === 'CLAIMED' ? '今日已领取 +' + t.todayCoins :
+      '当前状态：' + t.claimState;
+  }
   function panelSetBusy(busy) {
     panelBtns.forEach(b => {
       if (b.dataset.mode === 'stop') { b.disabled = !busy; return; }
@@ -2135,6 +2278,7 @@
     });
     panelTaskBtns.forEach(b => { b.disabled = busy || b.dataset.unavailable === '1'; });
     panelRefreshSigninBtn();
+    panelRefreshTomorrowBtn();
   }
   function panelSigninGroup(taskId) {
     const options = {};
@@ -2398,7 +2542,8 @@
     if (r) {
       lines.push('模式：' + r.mode + ' | ok=' + r.ok + ' | stop=' + (r.stopReason || '-'));
       const s = r.snapshot;
-      if (s) lines.push('快照：金币=' + s.coinBalance + ' 签到=' + s.todaySigned + ' 待做任务=' + s.videoTasks);
+      if (s) lines.push('快照：金币=' + s.coinBalance + ' 签到=' + s.todaySigned +
+        ' 回流宝箱=' + tomorrowCoinLabel(s.tomorrowCoin) + ' 待做任务=' + s.videoTasks);
       if (Array.isArray(r.steps) && r.steps.length) {
         lines.push('步骤：');
         r.steps.forEach(x => lines.push('  ' + x.name + ' → ' + (x.ok ? 'OK' : (x.code || 'ERR'))));
@@ -2439,7 +2584,7 @@
     return false;
   }
   const AUTO_LABEL = '全自动（最多 3 轮）';
-  const AUTO_HINT = '先查询当日状态，按勾选执行 complete → VIDEO 视频签到，再做其余任务；失败不降级 NORMAL。';
+  const AUTO_HINT = '先查询当日状态，领取回流宝箱，按勾选执行 complete → VIDEO 视频签到，再做其余任务；失败不降级 NORMAL。';
   async function runFullAuto() {
     if (state.running) { panelAppend('[面板] 已有任务在运行'); return; }
     panelAppend('[面板] ' + AUTO_LABEL + '：' + AUTO_HINT);
@@ -2651,6 +2796,20 @@
         panelBtns.push(b);
         toolRow.appendChild(b);
       });
+      panelTomorrowBtn = document.createElement('button');
+      panelTomorrowBtn.textContent = '领宝箱';
+      panelTomorrowBtn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (panelTomorrowDisabled()) {
+          panelAppend('[面板] 回流宝箱当前不可领取（' + tomorrowCoinLabel(state.tomorrowCoin) + '）');
+          return;
+        }
+        panelRun('tomorrow');
+      });
+      panelBtns.push(panelTomorrowBtn);
+      toolRow.appendChild(panelTomorrowBtn);
+      panelRefreshTomorrowBtn();
       const clearBtn = document.createElement('button');
       clearBtn.className = 'wfp-btn-yellow';
       clearBtn.textContent = '清除日志';
@@ -2897,12 +3056,12 @@
       const raw = new URLSearchParams(location.search).get('wf');
       if (!raw) return null;
       const mode = String(raw).trim().toLowerCase();
-      return ['readonly', 'signin', 'videos', 'full'].indexOf(mode) >= 0 ? mode : null;
+      return ['readonly', 'signin', 'videos', 'full', 'tomorrow'].indexOf(mode) >= 0 ? mode : null;
     } catch (_) { return null; }
   }
 
   log('协议模块就绪 v' + VERSION + ' · 桥 ' + (bridgeApi() ? '可用' : '不可用') +
-    ' · 默认只读，写操作可用 URL 参数 wf=signin|videos|full 触发');
+    ' · 默认只读，写操作可用 URL 参数 wf=signin|videos|full|tomorrow 触发');
   const bootMode = modeFromUrl();
   if (bootMode) log('URL 指定运行模式：' + bootMode);
   // 监听页内自带的 spam.sign 调用：砸蛋等原生入口的签名会走这里，

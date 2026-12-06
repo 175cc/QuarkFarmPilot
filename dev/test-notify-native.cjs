@@ -1,13 +1,13 @@
 'use strict';
 // Offline native regression gate. Reads source/JARs only; no APK reads, install, network or device actions.
-// Reuse the archived provider tests and Android doubles, never its old Entry implementation.
+// Reuse the frozen provider tests and Android doubles, never an old Entry implementation.
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const vm = require('node:vm'), crypto = require('node:crypto');
 const {spawnSync, execFileSync} = require('node:child_process');
 const root = __dirname;
-const archive = path.resolve(root, '../archive/后续改动-0.1.170至0.1.174');
-const libs = process.env.LIBS || path.join(archive, '构建/pc-build/libs');
+const fixtures = path.join(root, 'legacy-fixtures');
+const libs = process.env.LIBS || path.join(root, 'pc-build/libs');
 const jar = path.join(libs, 'android.jar'), api = process.env.XPOSED_API || path.join(libs, 'api-102.jar');
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const entry = fs.readFileSync(path.join(root, 'Entry.java'), 'utf8');
@@ -23,11 +23,13 @@ assert.ok(entry.includes('public static final class DoneBridge'), 'native comple
 assert.ok(entry.includes('public void autoDone()') && entry.includes('transport.requestScan(live)'), 'bridge wakes guarded receipt scan');
 assert.ok(entry.includes('addDoneBridge(view,') && entry.includes('QfpDone') && entry.includes('doneTransport);'), 'active WebView receives completion bridge');
 assert.ok(transport.includes('boolean requestScan(View view)') && transport.includes('session.readDone(view)'), 'wake-up does an immediate guarded DOM read');
+assert.ok(transport.includes('outcome = "host_notify";\n                ok = postHostNotification(app, kind, id, elapsed, daily);'), 'completion is posted directly from host identity');
+assert.ok(transport.includes('host.checkSelfPermission("android.permission.POST_NOTIFICATIONS")') && transport.includes('nm.getActiveNotifications()'), 'host sender respects host permission and confirms its own notification');
 const farm = fs.readFileSync(path.join(root, 'farm.js'), 'utf8');
 const welfare = fs.readFileSync(path.join(root, 'welfare.js'), 'utf8');
 assert.equal((farm.match(/v0\.1\.169/g) || []).length, 1, 'farm source carries dev 0.1.169');
 assert.doesNotMatch(farm, /v0\.1\.167/, 'farm source has no pre-stable version');
-assert.equal((welfare.match(/const VERSION = '0\.5\.65';/g) || []).length, 1, 'welfare source carries dev 0.5.65');
+assert.equal((welfare.match(/const VERSION = '0\.5\.66';/g) || []).length, 1, 'welfare source carries dev 0.5.66');
 assert.doesNotMatch(welfare, /const VERSION = '0\.5\.62';/, 'welfare source has no pre-stable version');
 assert.ok(welfare.includes('window.QfpDone.autoDone()'), 'welfare completion also wakes the native transport');
 assert.ok(welfare.includes("return 'WFP_REUSED';"), 'same-document welfare injection reuses one runtime');
@@ -36,14 +38,14 @@ assert.match(entry, /if \(isWelfare\(current\) && .*WFP_READY.*\.equals\(value\)
 assert.ok(farm.includes('window.QfpDone.autoDone()'), 'normal completion wakes native transport');
 assert.ok(farm.includes('const PILOT_REFRESH_DELAY_MS = 6000'), 'refresh grace gives completion delivery time');
 const providerText = provider.toString('utf8');
-const reference = fs.readFileSync(path.join(archive, 'release-源码/DoneProvider.java'), 'utf8');
+const reference = JSON.parse(fs.readFileSync(path.join(fixtures, 'provider-reference.json'), 'utf8'));
 // Same audited core; the only intended difference is the optional daily total in the receipt frame and text.
 for (const invariant of ['private static boolean hostOrSelf(Context c, int uid)',
   'private static final class CompletionEndpoint extends Binder',
   'public static final class CompletionRelay extends BroadcastReceiver',
   'private static final class Journal {', 'static boolean inWindow(long start, long elapsed, long now)'])
-  assert.ok(providerText.includes(invariant) && reference.includes(invariant), invariant);
-assert.ok(providerText.includes('dailyTotal') && !reference.includes('dailyTotal'), 'daily metric is the only new field');
+  assert.ok(providerText.includes(invariant) && reference.invariants.includes(invariant), invariant);
+assert.ok(providerText.includes('dailyTotal'), 'daily metric extension exists');
 assert.ok(providerText.length - reference.length < 2600, 'provider stays close to the audited reference');
 assert.doesNotMatch(transport, /\bhook\(|addJavascriptInterface|loadScript|setKeepScreenOn|localStorage|sessionStorage|startActivity|URLConnection/);
 assert.equal((transport.match(/\beval\.invoke\(/g) || []).length, 1);
@@ -105,7 +107,7 @@ function checkManifest(buf) {
   }
   assert.equal(stack.length, 0);
   const child = (n, tag) => n.children.filter(x => x.tag === tag);
-  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:207, versionName:'0.2.7-dev'});
+  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:210, versionName:'0.2.10'});
   assert.deepEqual(child(tree, 'uses-sdk')[0].attrs, {minSdkVersion:24, targetSdkVersion:34});
   assert.deepEqual(child(tree, 'uses-permission').map(x => x.attrs.name),
     ['android.permission.POST_NOTIFICATIONS','android.permission.RECEIVE_BOOT_COMPLETED']);
@@ -183,10 +185,10 @@ checkResources(arsc);
 console.log('PASS in-memory resources.arsc: package 0x7f, drawable 0x02/entry 0, five density paths, entriesStart=88');
 
 const packSource = fs.readFileSync(path.join(root, 'pack.py'), 'utf8');
-assert.match(packSource, /MODULE_VERSION_CODE = 207/);
-assert.match(packSource, /MODULE_VERSION_NAME = "0\.2\.7-dev"/);
+assert.match(packSource, /MODULE_VERSION_CODE = 210/);
+assert.match(packSource, /MODULE_VERSION_NAME = "0\.2\.10"/);
 assert.match(packSource, /FARM_VERSION = "0\.1\.169"/);
-assert.match(packSource, /WELFARE_VERSION = "0\.5\.65"/);
+assert.match(packSource, /WELFARE_VERSION = "0\.5\.66"/);
 const packedFarm = execFileSync('python3', ['-B', '-c',
   'import runpy,sys; p=runpy.run_path(sys.argv[1],run_name="qfp_pack"); sys.stdout.buffer.write(p["asset_bytes"]("farm.js"))',
   path.join(root, 'pack.py')]);
@@ -276,7 +278,7 @@ checkResources(Buffer.from(resourceRecord.dataHex, 'hex'));
 console.log('PASS forward pack recorder: missing icon fails before output; all five PNGs, STORED resources.arsc and 0xD935 alignment observed');
 
 // Compile and run the full existing provider/journal/gate/UID/Binder regression suite against dev/DoneProvider.java.
-let providerSuite = fs.readFileSync(path.join(archive, '构建/test-notify-provider.cjs'), 'utf8');
+let providerSuite = fs.readFileSync(path.join(fixtures, 'test-notify-provider.cjs'), 'utf8');
 const oldJar = "path.join(root, 'pc-build/libs/android.jar')", oldSource = "path.join(root,'release/DoneProvider.java')";
 assert(providerSuite.includes(oldJar) && providerSuite.includes(oldSource));
 providerSuite = providerSuite.replace(oldJar, JSON.stringify(jar)).replace(oldSource, JSON.stringify(path.join(root, 'DoneProvider.java')));
@@ -342,8 +344,8 @@ try {
     ...['Entry.java','DoneProvider.java','DoneTransport.java'].map(x => path.join(root,x))]);
   console.log('PASS all production Java compiles with bundled old android.jar + API 102, --release 11');
 
-  // Import just the archived Android/UC/Relay doubles, not its old Entry, asset/ZIP fixtures or test runner.
-  const archivedHost = fs.readFileSync(path.join(archive, '构建/test-host-release.cjs'), 'utf8');
+  // Import just the frozen Android/UC/Relay doubles, not an old Entry, asset/ZIP fixture or test runner.
+  const archivedHost = fs.readFileSync(path.join(fixtures, 'test-host-release.cjs'), 'utf8');
   // The archived relay double predates the optional daily total: drain any trailing longs it does not model.
   let hostHarness = archivedHost.split('\n').map(line => line.includes('FINISH request tail')
     ? '        while(in.dataAvail()>0)in.readLong();'

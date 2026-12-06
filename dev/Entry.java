@@ -34,8 +34,9 @@ public final class Entry extends XposedModule {
     private volatile boolean lastKeepScreenOn;
     private static final long LAUNCH_DUP_MS = 60000L;
     private static final long LAUNCH_COOLDOWN_MS = 6000L;
-    private static final String LOG_FILE =
-            "/storage/emulated/0/Android/media/com.quark.browser/qfp_log.txt";
+    private static volatile Context LOG_CONTEXT;
+    private static final String LOG_FILE = "qfp_log.txt";
+    private static final java.util.ArrayDeque<String> EARLY_LOGS = new java.util.ArrayDeque<>();
     // 日志按天清理：跨天首个写入直接清空旧文件；单日超过上限只保留最近一段
     private static final long LOG_MAX_BYTES = 8L * 1024 * 1024;
     private static final long LOG_TRIM_BYTES = 4L * 1024 * 1024;
@@ -75,8 +76,21 @@ public final class Entry extends XposedModule {
     }
 
     static void fileLog(String message) {
-        writeLog(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
-                .format(new java.util.Date()) + " " + message + "\n");
+        String line = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                .format(new java.util.Date()) + " " + message + "\n";
+        synchronized (LOG_LOCK) {
+            if (logFile() == null) {
+                if (EARLY_LOGS.size() >= 256) EARLY_LOGS.removeFirst();
+                EARLY_LOGS.addLast(line);
+                return;
+            }
+            if (!EARLY_LOGS.isEmpty()) {
+                StringBuilder pending = new StringBuilder();
+                while (!EARLY_LOGS.isEmpty()) pending.append(EARLY_LOGS.removeFirst());
+                writeLogLocked(pending.toString());
+            }
+            writeLogLocked(line);
+        }
     }
 
     private static String logDayKey() {
@@ -151,20 +165,44 @@ public final class Entry extends XposedModule {
         }
     }
 
+    private static java.io.File logFile() {
+        Context context = LOG_CONTEXT;
+        if (context != null) {
+            try {
+                java.io.File dir = context.getExternalFilesDir(null);
+                if (dir != null && (dir.isDirectory() || dir.mkdirs())) return new java.io.File(dir, LOG_FILE);
+            } catch (Throwable ignored) { }
+            try { return new java.io.File(context.getFilesDir(), LOG_FILE); } catch (Throwable ignored) { }
+        }
+        return null;
+    }
+
     private static void writeLog(String text) {
         if (text == null || text.isEmpty()) return;
+        synchronized (LOG_LOCK) { writeLogLocked(text); }
+    }
+
+    private static void writeLogLocked(String text) {
         try {
             byte[] bytes = text.getBytes("UTF-8");
-            synchronized (LOG_LOCK) {
-                java.io.File f = new java.io.File(LOG_FILE);
-                ensureLogLocked(f);
-                java.io.FileOutputStream out = new java.io.FileOutputStream(f, true);
-                out.write(bytes);
-                out.close();
-                logBytes += bytes.length;
-                if (logBytes > LOG_MAX_BYTES) trimLocked(f);
+            java.io.File f = logFile();
+            if (f == null) {
+                Log.w(TAG, "log unavailable: application context not ready");
+                return;
             }
-        } catch (Throwable ignored) {
+            java.io.File parent = f.getParentFile();
+            if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+                Log.w(TAG, "log directory unavailable: " + parent);
+                return;
+            }
+            ensureLogLocked(f);
+            java.io.FileOutputStream out = new java.io.FileOutputStream(f, true);
+            out.write(bytes);
+            out.close();
+            logBytes += bytes.length;
+            if (logBytes > LOG_MAX_BYTES) trimLocked(f);
+        } catch (Throwable failure) {
+            Log.w(TAG, "log write failed: " + failure.getClass().getSimpleName());
         }
     }
 
@@ -691,8 +729,8 @@ public final class Entry extends XposedModule {
             if (!today.equals(manureLogSeenDay)) {
                 MANURE_LOG_SEEN.clear();
                 manureLogSeenDay = today;
-                java.io.File file = new java.io.File(LOG_FILE);
-                if (file.isFile() && today.equals(dayKeyOf(file.lastModified()))) {
+                java.io.File file = logFile();
+                if (file != null && file.isFile() && today.equals(dayKeyOf(file.lastModified()))) {
                     try (java.io.BufferedReader reader = new java.io.BufferedReader(
                             new java.io.InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
                         String old;
@@ -721,11 +759,15 @@ public final class Entry extends XposedModule {
             if (view.getWindowToken() == null || !matches(current)) return;
             String asset = assetFor(current);
             String script = loadScript(asset);
-            fileLog("inject " + asset + " url=" + (current == null ? "null" : current.split("\\?")[0]));
             if (appContext == null) {
                 Context ctx = view.getContext();
                 appContext = ctx == null ? null : ctx.getApplicationContext();
             }
+            if (appContext != null) {
+                LOG_CONTEXT = appContext;
+                fileLog("log path=" + logFile());
+            }
+            fileLog("inject " + asset + " url=" + (current == null ? "null" : current.split("\\?")[0]));
             if (lastView != view) {
                 startHashPoller(view, url, eval);
             }

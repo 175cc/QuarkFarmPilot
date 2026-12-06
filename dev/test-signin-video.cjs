@@ -551,7 +551,7 @@ function unknownTimeout(c) {
     });
   }
   await check('UI状态文案：null/undefined未读显示未确认；默认视频签到与complete→VIDEO提示', async () => {
-    const t = fixture(); assert.equal(t.window.__welfare.version, '0.5.65');
+    const t = fixture(); assert.equal(t.window.__welfare.version, '0.5.66');
     assert.equal(t.api.signinStatusLabel(null), '未确认');
     assert.equal(t.api.signinStatusLabel(undefined), '未确认'); assert.equal(t.api.signinStatusLabel(false), '未完成');
     assert.equal(t.api.signinStatusLabel(true), '已完成');

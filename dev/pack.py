@@ -12,10 +12,10 @@ if _ICON_SPEC is None or _ICON_SPEC.loader is None:
 _ICON_RESOURCES = importlib.util.module_from_spec(_ICON_SPEC)
 _ICON_SPEC.loader.exec_module(_ICON_RESOURCES)
 
-MODULE_VERSION_CODE = 207
-MODULE_VERSION_NAME = "0.2.7-dev"
+MODULE_VERSION_CODE = 210
+MODULE_VERSION_NAME = "0.2.10"
 FARM_VERSION = "0.1.169"
-WELFARE_VERSION = "0.5.65"
+WELFARE_VERSION = "0.5.66"
 
 NS = "http://schemas.android.com/apk/res/android"
 

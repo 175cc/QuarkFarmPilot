@@ -1,26 +1,26 @@
 # dev/：夸克农场与福利中心开发线
 
-从 `archive/旧开发版/` 拉起的基线（0.1.180），维护范围包含农场和福利中心。
+从 0.1.180 基线延续的开发线，维护范围包含农场和福利中心；2.0 之前的源码与版本包已清理。
 
 ## 基线说明
 
-- 源码来源：`archive/旧开发版/`（文件内标注 0.1.167，但面板/协议实现与手机上的 0.1.169 一致）。
-- 配套 `pack.py` 里原本硬编码 `versionCode 170` / `versionName 0.1.169`，说明这套工具链正是构建 0.1.169 的那一份。
-- 因此本目录是 0.1.169 之后最接近的可维护源码；**不是**从安装包反推的代码。
+- 当前源码是 0.2.0 之后的维护线；2.0 之前的源码、APK 与归档目录已按用户要求删除。
+- 本目录不是从安装包反推的代码。
 
 ## 版本
 
-- 当前稳定版：`0.2.4` / `versionCode 204`，tag `stable-0.2.4`；农场内部 `0.1.168`，福利内部 `0.5.63`。
-- 当前开发版：`0.2.7-dev` / `versionCode 207`；农场内部 `0.1.169`，福利内部 `0.5.65`。稳定 tag 不移动，开发版通过验收前不替代稳定版。
+- 当前稳定版：`0.2.10` / `versionCode 210`，tag `stable-0.2.10`；农场内部 `0.1.169`，福利内部 `0.5.66`。
+- 当前开发版：暂无；0.2.10-dev 已转稳定。
 - 旧稳定回退锚点 `stable-0.2.0` 保留不动；0.2.3-dev 已由用户确认真实验证通过。
 - 稳定版 0.2.4 只更换应用图标、更新三处版本号与发行资料；0.2.5-dev 追加农场颜色反馈和流水倒序；0.2.6-dev 修复原生回执独立重试，任务业务和 Binder 帧协议不改。
 - 历史：0.1.180 基线 → 0.1.181 服务端流水 → 0.1.182 移除施肥 → 0.1.183–0.1.185 修复与签到改进 → 0.2.0 稳定版。
-- 不要复用 0.1.170～0.1.174 的版本号，那条线已封存在 `archive/后续改动-0.1.170至0.1.174/`。
+- 不要复用 2.0 之前的版本号；旧版本号段和相关源码已清理。
 
 ## 工具链与签名
 
-- 复用 `archive/后续改动-0.1.170至0.1.174/构建/pc-build/libs`：`android.jar`、`r8.jar`、`apksig.jar`、`api-102.jar`。
-- 原签名 `pc-build/signing/quarkfarm.p12`，别名 `quarkfarm`，口令 `android`；证书 SHA-256 `ED030C56…B8BEF2`，与手机实装同证书，可覆盖安装。
+- 构建依赖固定在 `dev/pc-build/libs`：`android.jar`、`r8.jar`、`apksig.jar`、`api-102.jar`。
+- 原签名 `dev/pc-build/signing/quarkfarm.p12`，别名 `quarkfarm`，口令 `android`；证书 SHA-256 `ED030C56…B8BEF2`，与手机实装同证书，可覆盖安装。
+- `dev/legacy-fixtures/` 只保留原生回归用的冻结测试 fixture（provider/host 测试与审计元数据），不是可安装的旧版本，也不含旧产品源码。
 - 缺失私钥时 `build.sh` 直接失败，不会生成替代证书。
 
 ## 构建与测试
@@ -32,8 +32,30 @@ sh rollback-stable.sh            # 回退到稳定版 0.2.0（先 dry-run，加 
 sh build.sh                      # /sdcard 挂载为 noexec，必须用 sh 调用
 ```
 
-- 构建流程：三个业务脚本语法检查 → 通知原生回归（Java/provider/Binder/AXML/D8）→ javac(Entry、DoneProvider、DoneTransport) → d8 → pack.py → apksig 签名。
-- 当前稳定产物：`QuarkFarmPilot-0.2.4.apk`；开发版：`QuarkFarmPilot-0.2.7-dev.apk`。
+- APK 构建产物固定归档到项目根目录 `releases/`；`dev/` 只保留源码和工具，不在源码目录堆积 APK。
+- 当前稳定产物：`QuarkFarmPilot-0.2.10.apk`。
+
+## 0.2.10 稳定版：福利回流宝箱
+
+- 2026-12-06 ProxyPin 抓包确认：`POST coral3 /quark/welfare/v5/tomorrowCoin/claim`，
+  签名模板 `ut,kps,appId,timestamp,requestId,bizDate`，body `{"bizDate":"YYYY-MM-DD"}`。
+- 成功响应 `data={bizDate,claimState:"CLAIMED",todayCoins:5000}`；`home.data.tomorrowCoin`
+  提供 `claimState/todayCoins/tomorrowCoins/taskBonusCoins`。
+- 福利面板新增「回流宝箱」状态与「领宝箱」按钮；full 在签到后增加 3/7 步自动领取，
+  已领 / 发放中 / 需登录不重复提交，`pilotNothingLeft` 不会在可领时提前收工。
+- 福利内部版本 `0.5.66`；离线回归覆盖真实请求模板、body/md5、一次性领取、按钮与状态刷新。
+- 尚未用真实账号再次领取（本次抓包已由用户手动点击成功），不把离线结果当真实到账。
+
+## 0.2.10 稳定版：宿主身份通知回退
+
+- 模块 Provider/Relay 交接失败时，在 Hook 所在宿主进程使用宿主 Context 发布完成通知；不伪装模块包身份。
+- 检查宿主通知权限、渠道状态，并核对活动通知；失败保留重试。模块 Provider/Relay 仍优先。
+- 真实 HyperOS 完成通知端到端验收待测。
+
+## 0.2.8-dev：日志目录修复
+
+- 原生诊断日志改写入模块专属 external files 目录；不可用时回退内部 files 目录，避免依赖夸克共享目录。
+- 本次修复尚待在设备端实测 ACK。
 
 ## 0.2.7-dev：福利视频签到顺序与数据确认
 
@@ -42,7 +64,7 @@ sh build.sh                      # /sdcard 挂载为 noexec，必须用 sh 调�
 - 奖励只计实际 prizes.amount，空 sign rewards 不重复；严格归一 query.data / sign.data.state，同步 state、snapshot、任务进度，金币取最后 home。
 - 读取失败不会把已知签到来源变成通用 complete→award；full 最终 home/身份核验/发布期间持有运行锁，停止、换号、跨日、后台均不能发旧回执。
 - 新签到 93 场景、23/23 套件、原生 173 断言、原证书 v2 与装机整包校验通过；未运行真实账号任务，不把离线结果当真实奖励到账。
-- 详见 `../docs/开发版0.2.7-dev.md`。农场、原生传输及 AutoJs6 监听不改，稳定版 0.2.4 保留。
+- 详见 `../docs/开发版0.2.7-dev.md`。农场、原生传输及 AutoJs6 监听不改，0.2.4 转为历史稳定版。
 
 ## 0.2.5-dev：农场面板体验改进
 
