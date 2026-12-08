@@ -145,6 +145,9 @@ final class DoneTransport {
         final String kind, reader;
         final Set<String> pending = new HashSet<>();
         final LinkedHashMap<String, Long> history = new LinkedHashMap<>(32, 0.75f, true);
+        // Polling re-reads the same DOM snapshot every few seconds; log it only when it actually changed.
+        String lastSnapshot = null;
+        int lastAdmitted = -1;
 
         FinishSlot(Page page, String kind, String id) {
             this.kind = kind;
@@ -171,7 +174,13 @@ final class DoneTransport {
             if (app == null) return false;
             int admitted = 0;
             for (int i = 0; i < items.length; i++) if (offer(app, items[i].substring(0, 24), elapsed[i], daily[i])) admitted++;
-            debugLog("[done] receipt valid flow=" + kind + " count=" + items.length + " admitted=" + admitted);
+            // The page polls the same snapshot on a timer; keep the trace to one line per distinct snapshot and
+            // re-log only when a new receipt actually gets admitted, so the diagnostic file cannot grow unbounded.
+            if (!value.equals(lastSnapshot) || (admitted > 0 && admitted != lastAdmitted)) {
+                debugLog("[done] receipt valid flow=" + kind + " count=" + items.length + " admitted=" + admitted);
+            }
+            lastSnapshot = value;
+            lastAdmitted = admitted;
             return true;
         }
 

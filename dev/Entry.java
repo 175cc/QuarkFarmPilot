@@ -774,9 +774,9 @@ public final class Entry extends XposedModule {
             addLogBridge(view, "Qfp");
             addDoneBridge(view, "QfpDone", doneTransport);
             eval.invoke(view, script, (ValueCallback<String>) value -> {
-                if (isWelfare(current) || isManure(current)) fileLog("inject result " + value);
+                if (isWelfare(current) || isManure(current) || isFarm(current)) fileLog("inject result " + value);
                 // Reused welfare documents keep their existing state logger; do not multiply pollers.
-                if (isWelfare(current) && "\"WFP_READY\"".equals(value)) startWelfarePoller(view, eval);
+                if (isWelfare(current) && "\"WFP_READY\"".equals(value)) startWelfarePoller(view, eval, url);
                 if (!readyLogged && "\"QFP_READY\"".equals(value)) {
                     readyLogged = true;
                     log(Log.INFO, TAG, "farm panel ready");
@@ -790,6 +790,7 @@ public final class Entry extends XposedModule {
                     eval.invoke(view, "(function(){try{return 'qfp=' + (typeof window.Qfp)"
                             + " + ',log=' + (window.Qfp && typeof window.Qfp.log)"
                             + " + ',panel=' + (!!document.getElementById('eta-quark-farm-pilot'))"
+                            + " + ',active=' + (!!window.__QFP_ACTIVE__)"
                             + " + ',bridge=' + (typeof window.ucapi);}catch(e){return 'diag_err';}})()",
                             (ValueCallback<String>) v -> fileLog("diag " + v));
                 } catch (Throwable ignored) {
@@ -801,14 +802,22 @@ public final class Entry extends XposedModule {
     }
 
     // 福利中心页面的 Qfp 桥在部分 WebView 上下文不可用，改为每 5 秒回读一次 JS 状态写文件
-    private void startWelfarePoller(View view, Method eval) {
-        final int[] ticks = {0};
+    private void startWelfarePoller(View view, Method eval, Method url) {
+        // The previous version stopped forever after 120 ticks (10 minutes), which is shorter than a real
+        // full run (observed 14m55s). Past that point the page log vanished and the native DOM receipt
+        // heartbeat stopped being re-armed, so a slow first run could silently lose its completion notice.
+        // Lifecycle now follows the run state; the native heartbeat runs independently of this log poller.
+        final boolean[] idle = {false};
         final Runnable[] task = new Runnable[1];
+        final Runnable[] beat = new Runnable[1];
         task[0] = new Runnable() {
             @Override
             public void run() {
                 try {
-                    if (ticks[0]++ > 120) return;
+                    // Welfare page can outlive/recreate its JS runtime after the initial injection.
+                    // Re-observe idempotently so the native DOM receipt poll remains alive without QfpDone.
+                    try { doneTransport.observe(view, eval, url); }
+                    catch (RuntimeException | LinkageError ignored) { }
                     String probe = "(function(){try{var w=window.__welfare;if(!w)return 'NO_WELFARE';"
                             + "var s=w.status||{};var r=w.report||{};"
                             + "return JSON.stringify({running:!!s.running,stop:r.stopReason||null,ok:r.ok,"
@@ -819,14 +828,30 @@ public final class Entry extends XposedModule {
                         if (value == null) return;
                         String text = String.valueOf(value);
                         if (text.contains("NO_WELFARE") || "null".equals(text) || "\"null\"".equals(text)) return;
+                        // Track whether the page reports an idle state; an idle run must not keep us polling forever.
+                        idle[0] = text.contains("\"running\":false");
                         fileLog("welfare " + text);
                     });
                 } catch (Throwable ignored) {
                 }
-                view.postDelayed(task[0], 5000);
+                // Idle pages stop the log poller, but the receipt heartbeat below keeps running.
+                if (!idle[0] || view.getWindowToken() == null) view.postDelayed(task[0], 5000);
+                else fileLog("welfare log poller idle; heartbeat continues");
+            }
+        };
+        // Native receipt re-arm must not depend on the log poller's lifetime: a long run whose page goes
+        // idle after the final home read still needs its receipt collected and delivered.
+        beat[0] = new Runnable() {
+            @Override
+            public void run() {
+                try { doneTransport.observe(view, eval, url); }
+                catch (RuntimeException | LinkageError ignored) { }
+                if (view.getWindowToken() != null) view.postDelayed(beat[0], 5000);
+                else fileLog("welfare heartbeat stopped; view detached");
             }
         };
         view.postDelayed(task[0], 6000);
+        view.postDelayed(beat[0], 11000);
     }
 
     // 夸克用 X5 内核 com.uc.webview.export.WebView，强转 android.webkit.WebView 会 CCE，
@@ -882,6 +907,16 @@ public final class Entry extends XposedModule {
         try {
             Uri uri = Uri.parse(value);
             return uri != null && MANURE_PATH.equals(uri.getPath());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean isFarm(String value) {
+        if (value == null) return false;
+        try {
+            Uri uri = Uri.parse(value);
+            return uri != null && FARM_PATH.equals(uri.getPath());
         } catch (Throwable t) {
             return false;
         }

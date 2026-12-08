@@ -380,11 +380,11 @@ function setup(storage = new Map(), options = {}) {
     x.api.setBigAward(async report=>{ report.heldTasks=Object.assign(Object.create(null),{81501:'奖励未确认'}); });
     await x.click('全自动（最多 3 轮）');
     assert.equal(x.api.state.report.ok,true);
-    assert.equal(x.panel.getAttribute('data-qfp-auto-done'),'');
-    assert.equal(x.fixture.bridgePings,0);
-    assert.ok(x.api.state.logs.some(line=>line.includes('全自动未生成完成回执：held_tasks')));
+    assert.match(x.panel.getAttribute('data-qfp-auto-done'),/^[0-9a-f]{24}:/,'held alone does not block a valid completion receipt');
+    assert.equal(x.fixture.bridgePings,1);
+    assert.ok(x.api.state.logs.some(line=>line.includes('held[81501(奖励未确认)]')),'held remains diagnostic');
   }
-  console.log('PASS held gate: held full run emits a blocking-reason log and no DOM receipt or bridge ping');
+  console.log('PASS held diagnostics: held task does not block otherwise-valid completion receipt');
 
   {
     const storage=new Map([['wfp_entry_auto_enabled_v1','1']]);

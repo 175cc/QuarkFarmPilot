@@ -39,7 +39,7 @@
     return 'WFP_REUSED';
   }
 
-  const VERSION = '0.5.66';
+  const VERSION = '0.5.67';
   const CORAL_HOST = 'https://coral2.quark.cn';
   const BAXIA_HOST = 'https://coral3.quark.cn';
   const API = '/quark/welfare/v5';
@@ -1008,7 +1008,7 @@
     if (key && !heldThisRun(report, task)) {
       if (!report.heldTasks) report.heldTasks = Object.create(null);
       report.heldTasks[key] = reason;
-      log('本次跳过「' + brief(task.name || key) + '」：' + reason + '。后续轮次不再提交，保留勾选。');
+      log('任务 held：task=' + key + ' · 阶段=写入前阻止 · 原因=' + brief(reason) + '。后续轮次不再提交，保留勾选。');
       panelRenderStatus();
     }
     return true;
@@ -2024,17 +2024,23 @@
         }
         // 所有 await 之后才算最终资格；此处到发布没有异步间隙，其余原有门禁一项不减。
         const held = report.heldTasks && Object.keys(report.heldTasks).length > 0;
-        const completedNormally = mode === 'full' && completionRun && fullReturned &&
-          state.running && state.report === report && report.ok === true && !report.stopReason &&
-          !state.stop && !state.accountChanged && state.signinVideoId == null && !held && !report.signinHeld &&
-          report.signinConfirmed === true && state.todaySigned === true &&
-          report.snapshot && report.snapshot.todaySigned === true;
+        const completionGate = {
+          mode_full: mode === 'full', receipt_run_available: !!completionRun, full_returned: fullReturned,
+          running: !!state.running, report_is_current: state.report === report, report_ok: report.ok === true,
+          no_stop_reason: !report.stopReason, not_stopped: !state.stop, account_unchanged: !state.accountChanged,
+          no_signin_video_pending: state.signinVideoId == null, signin_not_held: !report.signinHeld,
+          report_signin_confirmed: report.signinConfirmed === true, today_signed: state.todaySigned === true,
+          snapshot_today_signed: !!(report.snapshot && report.snapshot.todaySigned === true)
+        };
+        log('[completion-gate] ' + Object.keys(completionGate).map(k => k + '=' + completionGate[k]).join(' '));
+        const completedNormally = Object.keys(completionGate).every(k => completionGate[k] === true);
         if (completedNormally) {
           try { completionEndedAt = typeof performance !== 'undefined' && Number.isFinite(performance.now())
             ? performance.now() : null; } catch (_) { completionEndedAt = null; }
           let published = false;
           try { published = welfareCompletion.complete(completionRun, completedCoinBalance, completionEndedAt) === true; } catch (_) {}
-          if (!published) log('全自动未生成完成回执：receipt_publish_failed');
+          if (published) log('[completion-receipt] generated=true');
+          else log('[completion-receipt] generated=false reason=receipt_publish_failed · 阶段=回执发布');
         } else if (mode === 'full') {
           const reasons = [];
           if (!completionRun) reasons.push('receipt_run_unavailable');
@@ -2045,8 +2051,7 @@
           if (state.accountChanged) reasons.push('account_changed');
           if (state.signinVideoId != null || report.signinHeld || report.signinConfirmed !== true ||
               state.todaySigned !== true || !report.snapshot || report.snapshot.todaySigned !== true) reasons.push('signin_pending');
-          if (held) reasons.push('held_tasks');
-          log('全自动未生成完成回执：' + (reasons.length ? reasons.join(',') : 'completion_gate'));
+          log('全自动未生成完成回执：' + (reasons.length ? reasons.join(',') : 'completion_gate') + ' · 阶段=回执门禁');
         }
       } catch (error) {
         if (mode === 'full') {
@@ -2057,8 +2062,11 @@
       } finally {
         state.running = false;
         report.finishedAt = new Date().toISOString();
+        const heldSummary = report.heldTasks ? Object.keys(report.heldTasks).sort().map(id =>
+          id + '(' + brief(report.heldTasks[id]) + ')').join(', ') : '';
         log('运行结束：' + (report.ok ? '正常' : '异常') + (report.stopReason ? ' · ' + report.stopReason : '') +
-          ' · 步骤 ' + report.steps.length + ' · 奖励 ' + report.rewards.length + ' 条');
+          ' · 步骤 ' + report.steps.length + ' · 奖励 ' + report.rewards.length + ' 条' +
+          (heldSummary ? ' · held[' + heldSummary + ']' : ''));
         if (state.report === report) try { window.__welfareReport = report; } catch (_) {}
       }
     }

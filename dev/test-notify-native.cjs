@@ -29,12 +29,14 @@ const farm = fs.readFileSync(path.join(root, 'farm.js'), 'utf8');
 const welfare = fs.readFileSync(path.join(root, 'welfare.js'), 'utf8');
 assert.equal((farm.match(/v0\.1\.169/g) || []).length, 1, 'farm source carries dev 0.1.169');
 assert.doesNotMatch(farm, /v0\.1\.167/, 'farm source has no pre-stable version');
-assert.equal((welfare.match(/const VERSION = '0\.5\.66';/g) || []).length, 1, 'welfare source carries dev 0.5.66');
+assert.equal((welfare.match(/const VERSION = '0\.5\.67';/g) || []).length, 1, 'welfare source carries dev 0.5.67');
 assert.doesNotMatch(welfare, /const VERSION = '0\.5\.62';/, 'welfare source has no pre-stable version');
 assert.ok(welfare.includes('window.QfpDone.autoDone()'), 'welfare completion also wakes the native transport');
 assert.ok(welfare.includes("return 'WFP_REUSED';"), 'same-document welfare injection reuses one runtime');
-assert.equal((entry.match(/startWelfarePoller\(view, eval\)/g) || []).length, 1, 'one conditional welfare logger start site');
-assert.match(entry, /if \(isWelfare\(current\) && .*WFP_READY.*\.equals\(value\)\) startWelfarePoller\(view, eval\);/, 'only a newly created welfare runtime starts a state logger');
+assert.equal((entry.match(/startWelfarePoller\(view, eval, url\)/g) || []).length, 1, 'one conditional welfare logger start site');
+assert.match(entry, /private void startWelfarePoller\(View view, Method eval, Method url\)/, 'welfare poller can re-arm native receipt collector');
+assert.ok(entry.includes('Re-observe idempotently so the native DOM receipt poll remains alive without QfpDone'), 'welfare poller re-observes collector without bridge dependency');
+assert.match(entry, /if \(isWelfare\(current\) && .*WFP_READY.*\.equals\(value\)\) startWelfarePoller\(view, eval, url\);/, 'only a newly created welfare runtime starts a state logger');
 assert.ok(farm.includes('window.QfpDone.autoDone()'), 'normal completion wakes native transport');
 assert.ok(farm.includes('const PILOT_REFRESH_DELAY_MS = 6000'), 'refresh grace gives completion delivery time');
 const providerText = provider.toString('utf8');
@@ -107,7 +109,7 @@ function checkManifest(buf) {
   }
   assert.equal(stack.length, 0);
   const child = (n, tag) => n.children.filter(x => x.tag === tag);
-  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:210, versionName:'0.2.10'});
+  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:213, versionName:'0.2.13-dev'});
   assert.deepEqual(child(tree, 'uses-sdk')[0].attrs, {minSdkVersion:24, targetSdkVersion:34});
   assert.deepEqual(child(tree, 'uses-permission').map(x => x.attrs.name),
     ['android.permission.POST_NOTIFICATIONS','android.permission.RECEIVE_BOOT_COMPLETED']);
@@ -185,10 +187,10 @@ checkResources(arsc);
 console.log('PASS in-memory resources.arsc: package 0x7f, drawable 0x02/entry 0, five density paths, entriesStart=88');
 
 const packSource = fs.readFileSync(path.join(root, 'pack.py'), 'utf8');
-assert.match(packSource, /MODULE_VERSION_CODE = 210/);
-assert.match(packSource, /MODULE_VERSION_NAME = "0\.2\.10"/);
+assert.match(packSource, /MODULE_VERSION_CODE = 213/);
+assert.match(packSource, /MODULE_VERSION_NAME = "0\.2\.13-dev"/);
 assert.match(packSource, /FARM_VERSION = "0\.1\.169"/);
-assert.match(packSource, /WELFARE_VERSION = "0\.5\.66"/);
+assert.match(packSource, /WELFARE_VERSION = "0\.5\.67"/);
 const packedFarm = execFileSync('python3', ['-B', '-c',
   'import runpy,sys; p=runpy.run_path(sys.argv[1],run_name="qfp_pack"); sys.stdout.buffer.write(p["asset_bytes"]("farm.js"))',
   path.join(root, 'pack.py')]);

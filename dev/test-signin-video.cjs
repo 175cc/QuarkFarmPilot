@@ -193,6 +193,28 @@ function unknownTimeout(c) {
     assert.equal(t.api.state.taskList.filter(x => x.id === id).length, 1);
     assert.equal(t.api.state.taskList.find(x => x.id === id).state, 7); assert.equal(r.snapshot.todaySigned, true);
   });
+  await check('held任务遇到刷新任务列表state=done仍保持held；没有通用权威完成查询，不解除门禁或发布回执', async () => {
+    const id = 4805642;
+    const t = fixture({resource: [{attributes: {module_name: '大奖任务'}, taskList: [rawVideo(id)]}], route(c) {
+      if (c.path === endpoints.complete) return {success: false, code: 'UNKNOWN_RESULT'};
+      if (c.path === endpoints.query) return ok(t.data());
+    }});
+    const r = await t.run('full');
+    assert.equal(t.api.heldThisRun(r, id), true);
+    assert.equal(t.notified, 0);
+    // 模拟随后服务端资源明确显示同一 task ID 完成；刷新还会取签到 query，但它不负责任意福利任务。
+    t.model.resource = [{attributes: {module_name: '大奖任务'}, taskList: [rawVideo(id, 2)]}];
+    t.model.video = rawVideo(id, 2);
+    // Fixture签到查询模型保持未完成，只将 /resource 更新为服务端任务完成快照。
+    await t.api.refreshTaskList();
+    assert.equal(t.api.state.taskList.find(x => x.id === id).state, 2);
+    assert.equal(t.api.heldThisRun(r, id), true, '仅此运行的 report hold 不被无权威关联机制清除');
+    assert.equal(t.notified, 0, 'held项不能转成全自动完成回执');
+    assert.equal(t.posts('complete').length, 1, '不因刷新而自动重放写请求');
+    assert.match(source, /signin\/query/);
+    assert.doesNotMatch(source, /\/task\/status|\/task\/query/, '不虚构不存在于代码的通用任务完成 endpoint');
+  });
+
   await check('未知任务id没有来源画像时禁止generic写入', async () => {
     const t = fixture(), r = await t.run('task', {taskId: 7777777});
     assert.equal(t.posts().length, 0); assert.equal(r.ok, false); noSigninLedger(t);
@@ -375,12 +397,12 @@ function unknownTimeout(c) {
     assert.equal(r.taskRewards['4805642'], 1499); assert.equal(r.snapshot.coinBalance, 8901);
     assert.equal(t.notified, 1); assert.match(t.host.getAttribute('data-qfp-auto-done'), /^[0-9a-f]{24}:\d+:8901$/);
   });
-  await check('其余任务原held门禁保留：签到成功也不能掩盖无奖励任务而发通知', async () => {
+  await check('held诊断项：签到成功且其余完成条件满足时不阻断回执', async () => {
     const other = {...rawVideo(1786329, 0), state: 1, dayTimes: {progress: 0, target: 1}};
     const t = fixture({resource: [{attributes: {module_name: '大奖任务'}, taskList: [other]}], route(c) {
       if (c.path === endpoints.complete && c.params.tid === '1786329') return ok({state: 2, prizes: []});
     }}), r = await t.run('full');
-    assert.equal(r.snapshot.todaySigned, true); assert.equal(t.api.heldThisRun(r, 1786329), true); assert.equal(t.notified, 0);
+    assert.equal(r.snapshot.todaySigned, true); assert.equal(t.api.heldThisRun(r, 1786329), true); assert.equal(t.notified, 1);
   });
   await check('审查回归1：resource大奖同ID旧副本 + 第3次query READ_ERROR，不得generic complete(publishId)→award', async () => {
     let queries = 0;
@@ -551,7 +573,7 @@ function unknownTimeout(c) {
     });
   }
   await check('UI状态文案：null/undefined未读显示未确认；默认视频签到与complete→VIDEO提示', async () => {
-    const t = fixture(); assert.equal(t.window.__welfare.version, '0.5.66');
+    const t = fixture(); assert.equal(t.window.__welfare.version, '0.5.67');
     assert.equal(t.api.signinStatusLabel(null), '未确认');
     assert.equal(t.api.signinStatusLabel(undefined), '未确认'); assert.equal(t.api.signinStatusLabel(false), '未完成');
     assert.equal(t.api.signinStatusLabel(true), '已完成');
