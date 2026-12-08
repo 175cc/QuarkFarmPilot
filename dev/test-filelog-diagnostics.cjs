@@ -42,5 +42,17 @@ if (!/private static boolean isFarm\(String value\)/.test(entry)) throw new Erro
 if (!/',active=' \+ \(!!window\.__QFP_ACTIVE__\)/.test(entry))
     throw new Error('diag probe must report __QFP_ACTIVE__ so farm runtime reuse is observable');
 
+// The heartbeat re-arms the collector every few seconds; on a detached view getUrl() throws
+// InvocationTargetException and logged a harmless "collector arm failed" every cycle. Guard before reflecting.
+{
+  const observeAt = transport.indexOf('void observe(View view, Method eval, Method url)');
+  if (observeAt < 0) throw new Error('observe() must exist');
+  const head = transport.slice(observeAt, observeAt + 900);
+  const guard = head.indexOf('if (view.getWindowToken() == null) return;');
+  const invoke = head.indexOf('url.invoke(view)');
+  if (guard < 0) throw new Error('observe() must skip detached views before probing the URL');
+  if (invoke > 0 && guard > invoke) throw new Error('detached-view guard must precede url.invoke()');
+}
+
 console.log('PASS filelog diagnostics: private destination, bounded rolling, lifecycle events, no receipt payload, '
     + 'run-state poller without tick cap, independent receipt heartbeat');

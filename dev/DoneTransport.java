@@ -100,6 +100,10 @@ final class DoneTransport {
     /** Called on the existing injection thread; repeated injections share one heartbeat per View. */
     void observe(View view, Method eval, Method url) {
         if (view == null) return;
+        // The independent heartbeat calls this every few seconds, including after the page is torn down.
+        // Urging getUrl() on a detached view throws InvocationTargetException, which surfaced as harmless but
+        // noisy "collector arm failed" lines; neither an attached window nor a session can exist then anyway.
+        if (view.getWindowToken() == null) return;
         try {
             Page page = pageFor((String) url.invoke(view));
             Session old = sessions.get(view);

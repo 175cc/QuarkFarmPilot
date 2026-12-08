@@ -10,7 +10,7 @@
 ## 版本
 
 - 当前稳定版：`0.2.10` / `versionCode 210`，tag `stable-0.2.10`；农场内部 `0.1.169`，福利内部 `0.5.66`。
-- 当前开发版：`0.2.13-dev` / `versionCode 213`；农场内部 `0.1.169`，福利内部 `0.5.67`。
+- 当前开发版：`0.2.14-dev` / `versionCode 214`；农场内部 `0.1.169`，福利内部 `0.5.67`。
 - 旧稳定回退锚点 `stable-0.2.0` 保留不动；0.2.3-dev 已由用户确认真实验证通过。
 - 稳定版 0.2.4 只更换应用图标、更新三处版本号与发行资料；0.2.5-dev 追加农场颜色反馈和流水倒序；0.2.6-dev 修复原生回执独立重试，任务业务和 Binder 帧协议不改。
 - 历史：0.1.180 基线 → 0.1.181 服务端流水 → 0.1.182 移除施肥 → 0.1.183–0.1.185 修复与签到改进 → 0.2.0 稳定版。
@@ -34,6 +34,14 @@ sh build.sh                      # /sdcard 挂载为 noexec，必须用 sh 调�
 
 - APK 构建产物固定归档到项目根目录 `releases/`；`dev/` 只保留源码和工具，不在源码目录堆积 APK。
 - 当前稳定产物：`QuarkFarmPilot-0.2.10.apk`。
+
+## 0.2.14-dev：心跳不再对已 detach 的页面起重探针（2026-12-08）
+
+- 实机（0.2.13，另一台设备）出现 `[done] collector arm failed=InvocationTargetException`：独立心跳每 5 秒
+  无条件调 `observe()`，页面已 detach 时 `observe()` 首个动作 `url.invoke(view)` 即抛被包装的异常。
+- 该失败紧跟 `collector armed` 或 `heartbeat stopped; view detached`，未丢回执；属噪声。
+- 修复：`observe()` 在反射探测 URL 之前先判 `view.getWindowToken() == null` 直接返回。
+- 离线：`test-filelog-diagnostics` 新增“detach 守卫必须早于 `url.invoke()`”断言，24/24 通过。
 
 ## 0.2.13-dev：福利轮询器生命周期 + 农场可观测性（2026-12-08）
 

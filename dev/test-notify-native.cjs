@@ -109,7 +109,7 @@ function checkManifest(buf) {
   }
   assert.equal(stack.length, 0);
   const child = (n, tag) => n.children.filter(x => x.tag === tag);
-  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:213, versionName:'0.2.13-dev'});
+  assert.deepEqual(tree.attrs, {package:'io.eta.quarkfarm', versionCode:214, versionName:'0.2.14-dev'});
   assert.deepEqual(child(tree, 'uses-sdk')[0].attrs, {minSdkVersion:24, targetSdkVersion:34});
   assert.deepEqual(child(tree, 'uses-permission').map(x => x.attrs.name),
     ['android.permission.POST_NOTIFICATIONS','android.permission.RECEIVE_BOOT_COMPLETED']);
@@ -187,8 +187,8 @@ checkResources(arsc);
 console.log('PASS in-memory resources.arsc: package 0x7f, drawable 0x02/entry 0, five density paths, entriesStart=88');
 
 const packSource = fs.readFileSync(path.join(root, 'pack.py'), 'utf8');
-assert.match(packSource, /MODULE_VERSION_CODE = 213/);
-assert.match(packSource, /MODULE_VERSION_NAME = "0\.2\.13-dev"/);
+assert.match(packSource, /MODULE_VERSION_CODE = 214/);
+assert.match(packSource, /MODULE_VERSION_NAME = "0\.2\.14-dev"/);
 assert.match(packSource, /FARM_VERSION = "0\.1\.169"/);
 assert.match(packSource, /WELFARE_VERSION = "0\.5\.67"/);
 const packedFarm = execFileSync('python3', ['-B', '-c',
