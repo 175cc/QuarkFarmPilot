@@ -7,7 +7,7 @@ TOOL=$(cd "$(dirname "$0")" && pwd)/pc-build
 LIBS="${LIBS:-$TOOL/libs}"
 API="${XPOSED_API:-$LIBS/api-102.jar}"
 KEY="${SIGN_KEY:-$TOOL/signing/quarkfarm.p12}"
-OUT="${OUT:-QuarkFarmPilot-0.2.14-dev.apk}"
+OUT="${OUT:-QuarkFarmPilot-0.2.15-dev.apk}"
 [ -f "$KEY" ] || { echo "缺少原签名 $KEY；不使用替代证书" >&2; exit 1; }
 [ -f "$LIBS/android.jar" ] || { echo "缺少 $LIBS/android.jar" >&2; exit 1; }
 T=$(mktemp -d)

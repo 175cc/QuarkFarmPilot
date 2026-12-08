@@ -42,6 +42,30 @@ if (!/private static boolean isFarm\(String value\)/.test(entry)) throw new Erro
 if (!/',active=' \+ \(!!window\.__QFP_ACTIVE__\)/.test(entry))
     throw new Error('diag probe must report __QFP_ACTIVE__ so farm runtime reuse is observable');
 
+// 注入是幂等的，但重复注入曾把 00:19:04–00:20:52 的 108 秒写成 698KB（占整份日志 98%）。
+// log path / inject / inject result / diag 这四类行必须按“内容变化才写”去重，不能每注入一次写一遍。
+{
+  if (!/private static String lastLogPath;/.test(entry)) throw new Error('log path must be memoized');
+  if (!/if \(path != null && path\.equals\(lastLogPath\)\)/.test(entry))
+    throw new Error('log path line must be skipped while unchanged');
+  if (!/if \(!injectKey\.equals\(lastInjectKey\)\)/.test(entry))
+    throw new Error('inject line must be skipped while the page/asset is unchanged');
+  if (!/if \(!resultKey\.equals\(lastInjectResult\)\)/.test(entry))
+    throw new Error('inject result line must be skipped while unchanged');
+  // inject result 的去重键必须带页面，否则农场写过的 QFP_READY 会把福利的首次结果吞掉。
+  if (!/String resultKey = injectKey \+ " => " \+ result;/.test(entry))
+    throw new Error('inject result memo key must include the page/asset, not the bare value');
+  if (!/DIAG_SEEN\.add\(diagKey\)/.test(entry))
+    throw new Error('diag probe must skip repeating the same report');
+  if (!/String diagKey = injectKey \+ " => " \+ diag;/.test(entry))
+    throw new Error('diag memo key must include the page/asset');
+  if (!/DIAG_SEEN\.size\(\) > DIAG_SEEN_MAX\) DIAG_SEEN\.clear\(\)/.test(entry))
+    throw new Error('diag memo must stay bounded');
+  // 去重不能把新一轮的第一行吞掉：跨天滚动时必须清空记忆。
+  if (!/lastInjectKey = null;\s*lastInjectResult = null;/.test(entry))
+    throw new Error('injection memo must reset when the log day rolls over');
+}
+
 // The heartbeat re-arms the collector every few seconds; on a detached view getUrl() throws
 // InvocationTargetException and logged a harmless "collector arm failed" every cycle. Guard before reflecting.
 {

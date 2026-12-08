@@ -12,8 +12,8 @@ if _ICON_SPEC is None or _ICON_SPEC.loader is None:
 _ICON_RESOURCES = importlib.util.module_from_spec(_ICON_SPEC)
 _ICON_SPEC.loader.exec_module(_ICON_RESOURCES)
 
-MODULE_VERSION_CODE = 214
-MODULE_VERSION_NAME = "0.2.14-dev"
+MODULE_VERSION_CODE = 215
+MODULE_VERSION_NAME = "0.2.15-dev"
 FARM_VERSION = "0.1.169"
 WELFARE_VERSION = "0.5.67"
 

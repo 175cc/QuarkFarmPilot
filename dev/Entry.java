@@ -41,6 +41,15 @@ public final class Entry extends XposedModule {
     private static final long LOG_MAX_BYTES = 8L * 1024 * 1024;
     private static final long LOG_TRIM_BYTES = 4L * 1024 * 1024;
     private static final Object LOG_LOCK = new Object();
+    // 注入是幂等的：同一页面每次 onPageFinished 都会重跑一遍，但只有状态真正变化时才值得记一行，
+    // 否则农场 00:19–00:20 的 14 次注入光 log path / inject / inject result 就写出大半份日志。
+    private static String lastLogPath;
+    private static String lastInjectKey;
+    private static String lastInjectResult;
+    // diag 探针去重：同一页面同一组取值只写一次，避免每次注入都追加一行完全相同的文本。
+    private static final java.util.Set<String> DIAG_SEEN = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private static final int DIAG_SEEN_MAX = 16;
     private static final java.util.Set<String> MANURE_LOG_SEEN = new java.util.HashSet<>();
     private static String manureLogSeenDay;
     private static String logDayKey;
@@ -119,6 +128,11 @@ public final class Entry extends XposedModule {
                 truncateLocked(f);
                 logDayKey = today;
                 logBytes = 0L;
+                // 新一天的日志从空开始，去重记忆也必须归零，否则当天第一行会被误当成重复吞掉。
+                lastLogPath = null;
+                lastInjectKey = null;
+                lastInjectResult = null;
+                DIAG_SEEN.clear();
                 return;
             }
             logDayKey = today;
@@ -765,16 +779,35 @@ public final class Entry extends XposedModule {
             }
             if (appContext != null) {
                 LOG_CONTEXT = appContext;
-                fileLog("log path=" + logFile());
+                String path = String.valueOf(logFile());
+                if (path != null && path.equals(lastLogPath)) {
+                    // 路径固定，一次运行写一遍就够；重复写只会淹没真正的事件行。
+                } else {
+                    lastLogPath = path;
+                    fileLog("log path=" + path);
+                }
             }
-            fileLog("inject " + asset + " url=" + (current == null ? "null" : current.split("\\?")[0]));
+            String injectKey = asset + " url=" + (current == null ? "null" : current.split("\\?")[0]);
+            if (!injectKey.equals(lastInjectKey)) {
+                lastInjectKey = injectKey;
+                fileLog("inject " + injectKey);
+            }
             if (lastView != view) {
                 startHashPoller(view, url, eval);
             }
             addLogBridge(view, "Qfp");
             addDoneBridge(view, "QfpDone", doneTransport);
             eval.invoke(view, script, (ValueCallback<String>) value -> {
-                if (isWelfare(current) || isManure(current) || isFarm(current)) fileLog("inject result " + value);
+                if (isWelfare(current) || isManure(current) || isFarm(current)) {
+                    // 重复注入的返回值几乎都是 QFP_READY / WFP_REUSED；只有首见或状态变化才记，
+                    // 但页面切换（farm→welfare 等）时必须各自留痕，靠 injectKey 区分页面。
+                    String result = String.valueOf(value);
+                    String resultKey = injectKey + " => " + result;
+                    if (!resultKey.equals(lastInjectResult)) {
+                        lastInjectResult = resultKey;
+                        fileLog("inject result " + result);
+                    }
+                }
                 // Reused welfare documents keep their existing state logger; do not multiply pollers.
                 if (isWelfare(current) && "\"WFP_READY\"".equals(value)) startWelfarePoller(view, eval, url);
                 if (!readyLogged && "\"QFP_READY\"".equals(value)) {
@@ -792,7 +825,16 @@ public final class Entry extends XposedModule {
                             + " + ',panel=' + (!!document.getElementById('eta-quark-farm-pilot'))"
                             + " + ',active=' + (!!window.__QFP_ACTIVE__)"
                             + " + ',bridge=' + (typeof window.ucapi);}catch(e){return 'diag_err';}})()",
-                            (ValueCallback<String>) v -> fileLog("diag " + v));
+                            (ValueCallback<String>) v -> {
+                                // diag 探针原本每次注入都写一行，农场页十几次注入就是十几行完全相同的文本。
+                                // 它的用途是判断 runtime 是否复用、桥是否还在，只有取值变化才有信息量。
+                                String diag = String.valueOf(v);
+                                String diagKey = injectKey + " => " + diag;
+                                if (DIAG_SEEN.add(diagKey)) {
+                                    fileLog("diag " + diag);
+                                    if (DIAG_SEEN.size() > DIAG_SEEN_MAX) DIAG_SEEN.clear();
+                                }
+                            });
                 } catch (Throwable ignored) {
                 }
             }, 2000);
