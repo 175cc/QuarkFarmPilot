@@ -24,7 +24,8 @@ python3 pack.py "$T/dex/classes.dex" "$T/unsigned.apk"
 javac -cp "$LIBS/apksig.jar" -d "$T/sign" Sign.java
 java -cp "$LIBS/apksig.jar:$T/sign" Sign "$KEY" "$T/unsigned.apk" "$T/$OUT"
 cp "$T/$OUT" .
-RELEASE_DIR="${RELEASE_DIR:-$PWD/../../releases}"
+# build.sh runs from dev/, so the project releases directory is one level up.
+RELEASE_DIR="${RELEASE_DIR:-$(cd "$(dirname "$0")/.." && pwd)/releases}"
 mkdir -p "$RELEASE_DIR"
 cp "$T/$OUT" "$RELEASE_DIR/$OUT"
 test -s "$OUT" && test -s "$RELEASE_DIR/$OUT" && echo "BUILD OK $OUT -> $RELEASE_DIR/$OUT"
