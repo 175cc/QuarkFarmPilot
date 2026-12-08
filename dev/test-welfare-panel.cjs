@@ -96,7 +96,9 @@ const instrumented = source.replace(marker, `
   }
   window.testPanel = {mountPanel, state, refreshTaskList, refreshSigninOnReturn, receiptFixture, wait:() => lastClick,
     setHome:fn=>{home=fn;}, setBigAward:fn=>{runBigAward=fn;}, run:mode=>run(mode),
-    claim:tomorrowCoinClaim, setTomorrowClaim:fn=>{tomorrowCoinClaim=fn;}};
+    claim:tomorrowCoinClaim, setTomorrowClaim:fn=>{tomorrowCoinClaim=fn;},
+    armEntryAuto, stopAll:()=>stopAll(), setEntryAutoEnabled,
+    get entryTimerPending(){ return entryAutoTimer !== null; }};
 ${marker}`);
 
 class Element {
@@ -517,5 +519,23 @@ function setup(storage = new Map(), options = {}) {
     assert.equal(x.fixture.unexpected, 0);
   }
   console.log('PASS tomorrowCoin full: 3/7 auto-claim once and completion receipt remains gated by the existing rules');
+  // 8 秒进页等待期内点“停止全部”必须真正取消；且取消后那一次 stop 不能被下一次 run() 重置掉。
+  {
+    const y = setup();
+    y.storage.set('wfp_entry_auto_enabled_v1', '1');
+    y.api.setEntryAutoEnabled(true);
+    y.api.armEntryAuto();
+    assert.equal(y.api.entryTimerPending, true, 'entry auto must be armed before the stop test');
+    assert.equal(y.api.stopAll(), true, 'stop during the waiting window reports a cancelled timer');
+    assert.equal(y.api.entryTimerPending, false, 'stop must clear the pending entry-auto timer');
+    assert.equal(y.fixture.unexpected, 0);
+    // 等待期内停止后，即便 run() 被调用（例如定时器竞态），也不能发出任何请求。
+    const posts = y.fixture.writes ? y.fixture.writes.length : 0;
+    y.api.state.stop = true;
+    await y.api.run('full').catch(() => {});
+    assert.ok(y.api.state.logs.some(l => l.includes('已请求停止')), 'cancelled run must log the stop, not execute');
+    assert.equal(y.fixture.writes ? y.fixture.writes.length : 0, posts, 'stopped run must not send any write request');
+    console.log('PASS entry-auto: stop during the 8s window cancels the run and leaves nothing pending');
+  }
   console.log('WELFARE_PANEL_OK');
 })().catch(e=>{console.error(e);process.exitCode=1;});

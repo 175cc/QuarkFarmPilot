@@ -1933,6 +1933,9 @@
       return state.report;
     }
     state.running = true;
+    // 进页等待期内也可能已经点过“停止全部”：那一次 stop 必须仍然生效，
+    // 不能因为这里重置标志而让 8 秒后的全自动照常启动。
+    const stopBeforeRun = state.stop === true;
     state.stop = false;
     state.tomorrowCoinChecked = false;
     const report = newReport(mode);
@@ -1942,6 +1945,11 @@
     log('开始运行：' + mode + '（版本 ' + VERSION + '）');
     let startCoin = null, completionEndedAt = null, completedCoinBalance = -1;
     try {
+      // 等待期内已请求停止：连身份查询都不做，直接空跑收尾，避免任何业务请求。
+      if (stopBeforeRun) {
+        warn('已请求停止，本轮不执行任何步骤');
+        throw new Error('USER_STOP: 请求停止，本轮未执行');
+      }
       const id = await identity(true);
       // 运行开始时的账号切换只清台账，不阻断本次流程；运行中再次切换才停
       state.accountChanged = false;
@@ -2164,12 +2172,21 @@
     if (entryAutoTimer !== null) { clearTimeout(entryAutoTimer); entryAutoTimer = null; }
     if (note) panelAppend('[面板] ' + note);
   }
+  // 8 秒等待期内“停止全部”必须立即生效：取消定时器，并留下 stop=true 让下次 run() 直接空跑，
+  // 否则下一次 run() 开头重置 state.stop 会让已取消的全自动又活过来。
+  function stopAll() {
+    state.stop = true;
+    const pending = entryAutoTimer !== null;
+    cancelEntryAuto(pending ? '进页自动已取消（等待期内点了停止）' : '');
+    return pending;
+  }
   function armEntryAuto() {
     cancelEntryAuto();
     if (!entryAutoEnabled) return;
     log('进页自动已开启，' + Math.round(ENTRY_AUTO_DELAY_MS / 1000) + ' 秒后执行全自动；点停止或关开关可取消');
     entryAutoTimer = setTimeout(() => {
       entryAutoTimer = null;
+      if (state.stop) { log('进页自动跳过：等待期内已请求停止'); return; }
       if (!entryAutoEnabled) return;
       if (state.running) { log('进页自动跳过：已有任务在运行'); return; }
       if (document.hidden) { log('进页自动跳过：页面不在前台，重进福利中心再执行'); return; }
@@ -2751,9 +2768,10 @@
       stopBtn.addEventListener('click', e => {
         e.preventDefault();
         e.stopPropagation();
-        state.stop = true;
-        cancelEntryAuto();
-        panelAppend('[面板] 已停止：后续步骤全部取消');
+        stopAll();
+        panelAppend(state.running
+          ? '[面板] 已停止：后续步骤全部取消'
+          : '[面板] 已停止：已取消待执行的进页自动');
         panelRenderStatus();
       });
       panelBtns.push(autoBtn, stopBtn);
