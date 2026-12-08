@@ -24,10 +24,22 @@ python3 pack.py "$T/dex/classes.dex" "$T/unsigned.apk"
 javac -cp "$LIBS/apksig.jar" -d "$T/sign" Sign.java
 java -cp "$LIBS/apksig.jar:$T/sign" Sign "$KEY" "$T/unsigned.apk" "$T/$OUT"
 cp "$T/$OUT" .
-# 唯一归档位置：/storage/emulated/0/Download/eta/（Linux 侧即 /workspace/mounts/eta）。
-# 不再写入项目 releases/ 和 dist/，也不在 dev/ 留副本，避免同一版本四处散落。
-RELEASE_DIR="${RELEASE_DIR:-/workspace/mounts/eta}"
-mkdir -p "$RELEASE_DIR"
+# 两处落点，各有明确用途：
+#   1) 项目 releases/：每个版本都留一份，作为版本与日志的对应归档，不覆盖历史。
+#   2) /storage/emulated/0/Download/eta/（Linux 即 /workspace/mounts/eta）：每次只放"最新"一份，
+#      旧版本先删掉，方便直接拿来装。
+RELEASE_DIR="${RELEASE_DIR:-$(cd "$(dirname "$0")/.." && pwd)/releases}"
+DROP_DIR="${DROP_DIR:-/workspace/mounts/eta}"
+mkdir -p "$RELEASE_DIR" "$DROP_DIR"
+# 项目归档：保留全部历史版本，不清理。
 cp "$T/$OUT" "$RELEASE_DIR/$OUT"
+# 交付目录：删除旧版 QuarkFarmPilot APK，只留本次产物（其他 APK 如 via 不动）。
+for old in "$DROP_DIR"/QuarkFarmPilot-*.apk; do
+  [ -e "$old" ] || continue
+  [ "$(basename "$old")" = "$OUT" ] && continue
+  rm -f "$old"
+done
+cp "$T/$OUT" "$DROP_DIR/$OUT"
 rm -f "$OUT"
-test -s "$RELEASE_DIR/$OUT" && echo "BUILD OK $OUT -> $RELEASE_DIR/$OUT"
+test -s "$RELEASE_DIR/$OUT" && test -s "$DROP_DIR/$OUT" && \
+  echo "BUILD OK $OUT -> archive: $RELEASE_DIR/$OUT | latest: $DROP_DIR/$OUT"
