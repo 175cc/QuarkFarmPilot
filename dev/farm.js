@@ -71,24 +71,39 @@
       } catch (_) { return null; }
     }
     function complete(run, amount, finishedAtMono) {
-      if (!run || run.published) return;
-      run.published = true;
+      if (!run || run.published) return false;
       try {
         const wall = Date.now(), mono = monotonic();
         const endMono = Number.isFinite(finishedAtMono) ? finishedAtMono : mono;
         const elapsed = endMono !== null && run.mono !== null ? endMono - run.mono : wall - run.wall;
-        if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > maxMs) return;
+        if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > maxMs) {
+          jsLog('[completion-receipt] generated=false reason=elapsed_invalid elapsed=' + elapsed);
+          return false;
+        }
         const daily = Number.isSafeInteger(amount) && amount >= 0 ? amount : -1;
         const entry = run.id + ':' + Math.round(elapsed) + ':' + daily;
-        if (!/^([0-9a-f]{24}):(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/.test(entry)) return;
+        if (!/^([0-9a-f]{24}):(0|[1-9][0-9]{0,7}):(-1|0|[1-9][0-9]{0,15})$/.test(entry)) {
+          jsLog('[completion-receipt] generated=false reason=format');
+          return false;
+        }
         prune(wall);
         fifo.push([wall, entry]); seen.add(run.id);
         while (fifo.length > 8) seen.delete(fifo.shift()[1].slice(0, 24));
         display();
+        // published 只在真正写入 DOM 与 sessionStorage 之后置位，避免失败后永久失去重发机会。
+        run.published = true;
         try { sessionStorage.setItem(key, JSON.stringify(fifo)); } catch (_) {}
         // Wake the native collector immediately; it re-reads and validates the top-frame DOM receipt.
-        try { if (window.QfpDone && typeof window.QfpDone.autoDone === 'function') window.QfpDone.autoDone(); } catch (_) {}
-      } catch (_) {}
+        let wake = 'unavailable';
+        try {
+          if (window.QfpDone && typeof window.QfpDone.autoDone === 'function') { window.QfpDone.autoDone(); wake = 'called'; }
+        } catch (_) { wake = 'threw'; }
+        jsLog('[completion-receipt] generated=true runId=' + run.id + ' host=' + (host ? 'mounted' : 'null') + ' QfpDone=' + wake);
+        return true;
+      } catch (error) {
+        jsLog('[completion-receipt] generated=false reason=' + (error && error.message ? error.message : 'exception'));
+        return false;
+      }
     }
     return {mount(element) { host = element; restore(); display(); }, begin, complete};
   }
@@ -2204,13 +2219,21 @@
       if (pilotHeartbeat !== null && typeof clearInterval === 'function') { clearInterval(pilotHeartbeat); pilotHeartbeat = null; }
       applyKeep(allDone ? 0 : keepAtStart);   // 全部完成一定关；中途停止/异常恢复进入时状态
       drawPilot(); if (text) draw();
+      if (!(finishedNormally && !token.fault && !businessCancelled(token))) {
+        jsLog('[pilot] 回执已跳过 reason=not_finished_normally finishedNormally=' + finishedNormally +
+          ' fault=' + !!token.fault + ' cancelled=' + businessCancelled(token));
+      }
       if (finishedNormally && !token.fault && !businessCancelled(token)) {
         const completionEndedAt = (() => {
           try { return typeof performance !== 'undefined' && Number.isFinite(performance.now()) ? performance.now() : null; }
           catch (_) { return null; }
         })();
         try {
-          const latest = await protocolRequest(MANURE_PATH, c);
+          // 这次补读只是为了让「今日获得」更准；协议无响应时最多等 8s，不能拖住回执发布。
+          const latest = await Promise.race([
+            protocolRequest(MANURE_PATH, c),
+            new Promise(resolve => setTimeout(() => resolve(null), 8000))
+          ]);
           if (latest && latest.success === true && Array.isArray(latest.data))
             applyManure(latest.data, 'pilot-complete');
         } catch (_) {}

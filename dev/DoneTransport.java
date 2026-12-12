@@ -126,7 +126,7 @@ final class DoneTransport {
         Session session = sessions.get(view);
         if (session == null || session.closed) return false;
         try {
-            if (!session.current(view) || !session.foreground(view)) return false;
+            if (!session.current(view)) return false;
             session.readDone(view);
             return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
@@ -152,11 +152,13 @@ final class DoneTransport {
         // Polling re-reads the same DOM snapshot every few seconds; log it only when it actually changed.
         String lastSnapshot = null;
         int lastAdmitted = -1;
+        // 读取结果为空时每 60s 只记一行，避免 1.5s 轮询刷爆日志。
+        long lastScanLogAt = 0L;
 
         FinishSlot(Page page, String kind, String id) {
             this.kind = kind;
-            reader = guarded(page, "if(document.visibilityState!=='visible')return null;"
-                    + "var n=document.getElementById('" + id + "');"
+            // 页面在后台标签或息屏时 visibilityState 不为 visible，回执会被永久读不到。
+            reader = guarded(page, "var n=document.getElementById('" + id + "');"
                     + "var s=n&&n.isConnected&&n.ownerDocument===document&&n.getAttribute('data-qfp-auto-done');"
                     + "return typeof s==='string'&&s.length<=" + MAX_FIFO_CHARS + "&&/^" + FIFO + "$/.test(s)?s:null;");
         }
@@ -309,8 +311,10 @@ final class DoneTransport {
             if (daily >= 0) duration += "，今日获得：" + daily + unit;
             Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                     ? new Notification.Builder(host, channelId) : new Notification.Builder(host);
+            // 同一 runId 重试时 tag 不变，setOnlyAlertOnce 让后续更新不再重复响铃/震动。
             Notification notification = builder.setSmallIcon(android.R.drawable.ic_dialog_info)
                     .setContentTitle(title).setContentText(duration).setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
                     .setWhen(System.currentTimeMillis()).build();
             int notificationId = "welfare".equals(kind) ? 27102 : 27101;
             nm.notify(tag, notificationId, notification);
@@ -430,23 +434,31 @@ final class DoneTransport {
                     && pageFor((String) url.invoke(view)) == page;
         }
 
-        private boolean foreground(View view) {
-            return view.getWindowVisibility() == View.VISIBLE && view.isShown() && view.hasWindowFocus();
-        }
-
         private void readDone(View view) throws ReflectiveOperationException {
             long now = SystemClock.elapsedRealtime();
-            if (!foreground(view) || (reading && now - readAt < READ_TIMEOUT_MS)) return;
+            // 不再要求窗口可见且有焦点：完成回执恰恰常在用户切走、息屏、页面在后台标签时产生。
+            // 轮询本身有 1.5s 间隔与 READ_TIMEOUT_MS 保护，后台多读几行 JS 的代价可忽略。
+            if (reading && now - readAt < READ_TIMEOUT_MS) return;
             reading = true; readAt = now;
             final int request = ++ticket;
             eval.invoke(view, finish.reader, (ValueCallback<String>) value -> {
                 if (closed || request != ticket) return;
                 reading = false;
-                if (value == null || value.length() < 28 || value.length() > MAX_FIFO_CHARS + 2) return;
+                // evaluateJavascript 只回传 JSON 文本：JS 的 null/undefined 到这里都是字面量 "null"，
+                // 真正的回执是带引号的 FIFO 串。用首字符区分「没回执」和「格式不对」，别再只看长度。
+                if (value == null || !value.startsWith("\"") || value.length() < 30 || value.length() > MAX_FIFO_CHARS + 2) {
+                    if (now - finish.lastScanLogAt >= 60000L) {
+                        finish.lastScanLogAt = now;
+                        String why = value == null || "null".equals(value) ? "no-receipt"
+                                : "bad-format len=" + value.length();
+                        debugLog("[done] scan miss flow=" + finish.kind + " reason=" + why);
+                    }
+                    return;
+                }
                 View live = ref.get();
                 if (live == null) return;
                 try {
-                    if (current(live) && foreground(live)) {
+                    if (current(live)) {
                         finish.accept(live, value);
                     }
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {

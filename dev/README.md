@@ -10,7 +10,7 @@
 ## 版本
 
 - 当前稳定版：`0.2.10` / `versionCode 210`，tag `stable-0.2.10`；农场内部 `0.1.169`，福利内部 `0.5.66`。
-- 当前开发版：`0.2.15-dev` / `versionCode 215`；农场内部 `0.1.169`，福利内部 `0.5.67`。
+- 当前稳定版：`0.2.16` / `versionCode 216`（2026-12-13 由 0.2.16-dev 转正）；农场内部 `0.1.169`，福利内部 `0.5.67`。
 - 旧稳定回退锚点 `stable-0.2.0` 保留不动；0.2.3-dev 已由用户确认真实验证通过。
 - 稳定版 0.2.4 只更换应用图标、更新三处版本号与发行资料；0.2.5-dev 追加农场颜色反馈和流水倒序；0.2.6-dev 修复原生回执独立重试，任务业务和 Binder 帧协议不改。
 - 历史：0.1.180 基线 → 0.1.181 服务端流水 → 0.1.182 移除施肥 → 0.1.183–0.1.185 修复与签到改进 → 0.2.0 稳定版。
@@ -34,6 +34,38 @@ sh build.sh                      # /sdcard 挂载为 noexec，必须用 sh 调�
 
 - APK 构建产物固定归档到项目根目录 `releases/`；`dev/` 只保留源码和工具，不在源码目录堆积 APK。
 - 当前稳定产物：`QuarkFarmPilot-0.2.10.apk`。
+
+## 0.2.16：完成回执的可见性与门禁修复（2026-12-13，稳定版）
+
+由 `0.2.16-dev / 216` 转正，未改业务逻辑，只修「任务跑完但原生收不到回执」这条链路上的三处缺陷。
+
+- **移除 JS 侧可见性门禁**：`FinishSlot` 的读取脚本原先带 `if(document.visibilityState!=='visible')return null;`，页面在后台标签或息屏时回执被永久读不到。已删除。
+- **移除原生侧前台门禁**：`Session.foreground()`（`getWindowVisibility()==VISIBLE && isShown() && hasWindowFocus()`）原先同时卡住 `readDone()` 与 `requestScan()`，且失败时静默 return、不留日志。已删除；现在只保留 `current()`（页面 URL + window token + session 归属）。
+- **农场页补自愈**：农场原先只在注入时调用一次 `observe()`，session 被 stop 后没有重建路径（福利页有 5 秒心跳链）。现于既有哈希轮询里按 5 秒节流补一次 `observe()`。
+- **补齐可观测性**：
+  - 新增 `[done] scan miss flow=<kind> reason=no-receipt|bad-format len=N`，60 秒节流一行。`reason=no-receipt` 表示读器正常执行、DOM 里暂无回执；`bad-format` 表示读到值但不匹配 FIFO。
+  - `farm.js` 的 `complete()` 改为返回布尔并输出 `[completion-receipt] generated=true runId=… host=mounted|null QfpDone=called|threw|unavailable` 或 `generated=false reason=…`，与福利侧对齐。
+  - `published` 标志延后到 DOM 与 sessionStorage 写入成功之后置位，失败不再永久失去重发机会。
+  - 新增 `[pilot] 回执已跳过 reason=not_finished_normally …`，覆盖「文案显示正常结束但不发回执」的静默分支。
+- **超时保护**：完成前那次 `manureHis` 补读加 8 秒上限，避免协议无响应时 `finally` 卡死导致回执永不发布。
+- **通知去重**：宿主通知加 `setOnlyAlertOnce(true)`，同一 runId 重试不再重复响铃。
+
+### 实机验证（2026-12-13）
+
+| 时间 | flow | 链路 |
+| --- | --- | --- |
+| 01:20:28 | farm | `generated=true` → `enqueued` → `receipt valid admitted=1` → `host notification posted` → `ack=true code=host_notify` |
+| 01:37:52 | welfare | `enqueued` → `receipt valid admitted=1` → `host notification posted` → `ack=true code=host_notify` |
+| 02:37:14 | welfare | 同上，且发生在非前台焦点态，验证前台门禁确已不再是阻断条件 |
+
+- 系统侧佐证：`NotificationRecord` 的 `tag=qfp.host.done.<runId>` 与日志 runId 逐字符一致，`when` 换算与 `posted` 秒级吻合，`airtimeCount=2` 说明确实亮屏。
+- 修复前（0.2.15-dev，2026-12-12）同一份日志里 `enqueued / receipt valid / admitted / ack` 全为 0。
+
+### 已知边界
+
+- 通知由宿主 `com.quark.browser` 身份发出（`qfp_host_completion_v1`，id 27101/27102）。下游监听须按宿主包名 + `qfp.host.done.*` tag 过滤；模块自己渠道 `qfp_auto_done_v1`（id 17101/17102）仅在宿主发通知失败时兜底。
+- `QfpDone` 桥在 X5 上恒不可用（`window.Qfp` 同为 `undefined`，见 `Entry.java` 既有注释），只影响「立即唤醒」，不影响投递；实测延迟仍在 0~1 秒。
+- `bad-format` 分支尚无实机样本。
 
 ## 0.2.15-dev：等待期内停止立即生效 + 日志按内容去重（2026-12-09）
 

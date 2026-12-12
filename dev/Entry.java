@@ -57,6 +57,7 @@ public final class Entry extends XposedModule {
     private static final String COOKIE_FILE =
             "/storage/emulated/0/Android/media/com.quark.browser/qfp_cmcc.txt";
     private volatile View lastView;
+    private long lastDoneArmAt;
     private volatile boolean bridgeInstalled;
     private static volatile boolean bridgeLogged;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -647,6 +648,11 @@ public final class Entry extends XposedModule {
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                long armNow = android.os.SystemClock.elapsedRealtime();
+                if (armNow - lastDoneArmAt >= 5000L) {
+                    lastDoneArmAt = armNow;
+                    try { doneTransport.observe(view, eval, url); } catch (RuntimeException | LinkageError ignored) { }
+                }
                 try {
                     String current = (String) url.invoke(view);
                     if (current != null) {
