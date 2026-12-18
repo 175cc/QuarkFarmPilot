@@ -2,9 +2,26 @@
 
 本项目只做正向开发：以现有源码为准，不拆包、不反编译。安装包按整文件保存，校验用整文件 SHA-256。
 
-## 稳定版 0.2.10
+## 稳定版 0.2.16
 
-2026-12-06，当前 `0.2.10-dev` 经离线回归、原签名构建和实机面板验证后转为稳定版。
+2026-12-13，`0.2.16-dev` 经离线回归、原签名构建与实机验证后转为稳定版；2026-12-18 补发 GitHub Release 与 gitee Release（含 APK 附件）。
+
+| 组成 | 版本 |
+| --- | --- |
+| 模块 | 0.2.16 / versionCode 216 |
+| 芭芭农场 | 0.1.169 |
+| 福利中心 | 0.5.67 |
+
+- 只修完成回执链路：删除 JS `visibilityState` 门禁与原生 `Session.foreground()` 门禁；农场哈希轮询每 5 秒补 `observe()`；`farm.js` 的 `complete()` 补返回值与日志；`manureHis` 补读加 8 秒超时；宿主通知加 `setOnlyAlertOnce(true)`；`scan miss` 判据由长度改为首字符。
+- 24/24 离线套件 PASS（含 `test-notify-native` 173 条原生断言），原签名 v2 构建通过。
+- 稳定 tag：`stable-0.2.16`（解引用 `d3a148d`）；APK：`releases/QuarkFarmPilot-0.2.16.apk`（238785 字节）。
+- SHA-256：`7bae51fc91fa160ba5bbe4e3219711c81687cdf083a6c63d0578dff8f226149a`。
+- 发布：GitHub [releases/tag/stable-0.2.16](https://github.com/175cc/QuarkFarmPilot/releases/tag/stable-0.2.16)、gitee `releases/tag/stable-0.2.16`（release id 1476363，仓库为私有，下载需登录）。
+- 详细变更：`docs/稳定版0.2.16.md`、`docs/开发日志.md`。
+
+## 历史稳定版 0.2.10
+
+2026-12-06，`0.2.10-dev` 经离线回归、原签名构建和实机面板验证后转为稳定版。
 
 | 组成 | 版本 |
 | --- | --- |

@@ -15,3 +15,7 @@ dev/res/**/ic_launcher.png
 __pycache__/
 *.pyc
 .DS_Store
+
+# Release 发布中间件（说明正文与 gitee v5 请求体），按版本生成，不入库
+.release-notes-*.md
+.gitee-release-*.json
