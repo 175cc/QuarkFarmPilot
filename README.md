@@ -16,7 +16,7 @@
 - 24/24 离线套件 PASS（含 `test-notify-native` 173 条原生断言），原签名 v2 构建通过。
 - 稳定 tag：`stable-0.2.16`（解引用 `d3a148d`）；APK：`releases/QuarkFarmPilot-0.2.16.apk`（238785 字节）。
 - SHA-256：`7bae51fc91fa160ba5bbe4e3219711c81687cdf083a6c63d0578dff8f226149a`。
-- 发布：GitHub [releases/tag/stable-0.2.16](https://github.com/175cc/QuarkFarmPilot/releases/tag/stable-0.2.16)、gitee `releases/tag/stable-0.2.16`（release id 1476363，仓库为私有，下载需登录）。
+- 发布：GitHub [releases/tag/stable-0.2.16](https://github.com/175cc/QuarkFarmPilot/releases/tag/stable-0.2.16)、gitee [releases/tag/stable-0.2.16](https://gitee.com/z175cc/QuarkFarmPilot/releases/tag/stable-0.2.16)（release id 1476363，仓库已公开，附件可匿名直链下载）。
 - 详细变更：`docs/稳定版0.2.16.md`、`docs/开发日志.md`。
 
 ## 历史稳定版 0.2.10
